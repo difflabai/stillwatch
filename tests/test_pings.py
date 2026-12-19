@@ -107,6 +107,44 @@ class Pings(unittest.TestCase):
         self.assertTrue(routing.route(self.server, *row, {'enabled': True, 'attention_rules': []}))
         self.assertEqual(self.server.execute('SELECT decision FROM notifications').fetchone(), ('excluded',))
 
+    def test_long_backlog_never_replays_resolved_requests_even_on_first_page(self):
+        ticket = agents.ping(self.server, self.server_policy, 'codex', 'manual')
+        native = history.record(self.server, 'wezterm', 'Question: choose now', '', self.server_policy)
+        active = agents.ping(self.server, self.server_policy, 'grok', 'approval')
+        with self.server:
+            for i in range(75):
+                mesh.capture(self.server, 'Files', f'Finished {i}', '')
+        agents.resolve(self.server, ticket)
+        mesh.dismiss(self.server, native)
+        cursor = 0
+        for page in range(2):
+            cursor, items = mesh.export(self.server, cursor)
+            self.assertTrue(items)
+            if not page:
+                self.assertFalse(any(item['kind'] == 'dismiss' for item in items))
+            with self.laptop:
+                mesh.ingest(self.laptop, items)
+            cards = history.active_cards(self.laptop)
+            self.assertEqual([row[1] for row in cards], ['Grok Build'])
+            self.assertEqual(self.laptop.execute('SELECT notification FROM mesh_events WHERE event=?',
+                                                (active,)).fetchone(), (cards[0][0],))
+
+    def test_split_capture_and_decision_with_late_resolution(self):
+        ticket = agents.ping(self.server, self.server_policy, 'codex', 'decision')
+        cursor, first = mesh.export(self.server, 0, limit=1)
+        with self.laptop:
+            mesh.ingest(self.laptop, first)
+        agents.resolve(self.server, ticket)
+        _, second = mesh.export(self.server, cursor, limit=1)
+        self.assertTrue(second[0]['agent_handled'])
+        with self.laptop:
+            mesh.ingest(self.laptop, second)
+        self.assertFalse(history.active_cards(self.laptop))
+        self.assertEqual(self.laptop.execute('SELECT attention_dismissed FROM notifications').fetchone(), (1,))
+        second[0]['agent_handled'] = 'yes'
+        with self.assertRaises(ValueError):
+            mesh.ingest(self.laptop, second)
+
     def test_rejected_bad_flag_and_no_stale_tracking_after_prune(self):
         agents.ping(self.server, self.server_policy, 'codex', 'test')
         self.assertEqual(history.active_cards(self.server)[0][2], 'Stillwatch delivery test')

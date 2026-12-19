@@ -168,6 +168,10 @@ def validate(item):
         raise ValueError('invalid_operation')
     _uuid(item.get('operation'))
     payload=item['payload']
+    if 'agent_handled' in item and (not isinstance(item['agent_handled'], bool) or not (
+            (item['kind'] == 'event' and payload.get('agent_wait') is True) or
+            (item['kind'] == 'decision' and payload.get('category') == 'agent'))):
+        raise ValueError('invalid_agent_acknowledgement')
     if item['kind']=='event':
         if 'agent_wait' in payload and not isinstance(payload['agent_wait'], bool):
             raise ValueError('invalid_agent_wait')
@@ -211,6 +215,9 @@ def ingest(db, items):
         payload=item['payload']
         if item['kind']=='event':
             _event(db,payload)
+            if item.get('agent_handled') and db.execute(
+                    'SELECT 1 FROM agent_requests WHERE event=?', (payload['event'],)).fetchone():
+                _dismiss(db, [payload['event']])
         elif item['kind']=='dismiss':
             _dismiss(db,payload['events'])
         else:
@@ -218,14 +225,28 @@ def ingest(db, items):
             owner = authority(db)
             if row and (owner is None or payload.get('producer') == owner):
                 db.execute('UPDATE notifications SET decision=?,probability=?,category=?,severity=?,issue_key=? WHERE id=?',(payload['decision'],payload['probability'],payload['category'],payload['severity'],payload['issue_key'],row[0]))
+                if item.get('agent_handled'):
+                    _dismiss(db, [payload['event']])
         db.execute('INSERT INTO mesh_operations(operation,kind,payload) VALUES (?,?,?)',(item['operation'],item['kind'],json.dumps(payload,separators=(',',':'))))
 
 def export(db, after, limit=64):
     if isinstance(after,bool) or not isinstance(after,int) or after<0:
         raise ValueError('invalid_cursor')
-    rows=db.execute('SELECT seq,operation,kind,payload FROM mesh_operations WHERE seq>? ORDER BY seq LIMIT ?',(after,limit)).fetchall()
+    rows=db.execute("SELECT seq,operation,kind,payload,EXISTS (SELECT 1 FROM mesh_tombstones "
+                    "WHERE event=json_extract(payload,'$.event')) FROM mesh_operations "
+                    "WHERE seq>? ORDER BY seq LIMIT ?", (after,limit)).fetchall()
     cursor=rows[-1][0] if rows else after
-    return cursor,[{'operation':op,'kind':kind,'payload':json.loads(data)} for _,op,kind,data in rows]
+    items = []
+    for _, op, kind, data, handled in rows:
+        payload = json.loads(data)
+        item = {'operation': op, 'kind': kind, 'payload': payload}
+        # An offline backlog can span many batches. Don't show a resolved
+        # prompt while its later dismissal is still waiting in the outbox.
+        if handled and ((kind == 'event' and payload.get('agent_wait')) or
+                        (kind == 'decision' and payload.get('category') == 'agent')):
+            item['agent_handled'] = True
+        items.append(item)
+    return cursor, items
 
 def exchange(db, request):
     if not isinstance(request,dict) or request.get('version')!=1:
