@@ -93,6 +93,31 @@ Codex needs `websockets>=15` in the Python environment running the recorder (the
 
 The other integrations take effect when the client loads its configuration. Start a new session if needed. `agents status` checks the files and policy. It cannot confirm a running client has loaded them. The hooks never approve, reject, or respond to a request. Synthetic cards contain a source device, a short request identifier, and, where available, the project folder name and tmux pane. See [agent privacy](docs/privacy.md#optional-agent-inputs).
 
+### Ask for attention from a remote agent
+
+Sometimes an agent asks for a sign-in or a decision in the conversation without opening a permission dialog. To teach it to ping you in that case, run this on each computer that runs agents. Choose just the clients you use.
+
+```sh
+stillwatch agents install --guidance codex claude grok cursor opencode
+stillwatch agents status
+```
+
+The optional `--guidance` flag adds a marked section to each selected client's user instructions. The instructions ask the agent to explain the request in its own conversation, ping once, and close the ping when the issue is resolved. They skip routine updates and automatic permission dialogs. `stillwatch agents remove CLIENT` removes the integration and its unchanged guidance.
+
+An agent with shell access can also use these commands directly. Run both on the machine where it is working.
+
+```sh
+receipt=$(stillwatch ping codex sign-in)
+# Once the user has finished signing in
+stillwatch resolve "$receipt"
+```
+
+Use `approval`, `question`, `decision`, `sign-in`, or `manual` for the reason. The command accepts the five client names above, plus `chatgpt`, `grok-bot`, and `other`. If multiple headless sessions share a directory and lack session or pane identifiers, give each a separate, non-sensitive `--session` label. Repeated pings with the same client, session, and reason share a card while it is open.
+
+The receipt confirms local capture. Delivery to another computer requires a working [pairing](#shared-events-across-devices). An outstanding request can still alert after reconnecting. Dismissing the card on either desktop closes it on both. Dismissal never authorizes the underlying action.
+
+To check the route, run `stillwatch ping codex test` on the remote host. Look for one **Stillwatch delivery test** card on the laptop, then dismiss it. Check `stillwatch sync status` on the laptop if the card doesn't arrive.
+
 ## Use
 
 ```sh

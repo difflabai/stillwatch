@@ -6,12 +6,23 @@ from pathlib import Path
 import re
 import sqlite3
 import sys
+import uuid
 
 from . import mesh, routing
 
 CLIENTS = {'codex': 'Codex', 'claude': 'Claude Code', 'grok': 'Grok Build',
            'cursor': 'Cursor', 'opencode': 'OpenCode'}
-KINDS = {'approval': 'Approval requested', 'question': 'Input needed'}
+SOURCES = {**CLIENTS, 'chatgpt': 'ChatGPT', 'grok-bot': 'Grok Bot', 'other': 'Coding Agent'}
+KINDS = {
+    'approval': 'Approval requested', 'question': 'Input needed',
+    'decision': 'Decision needed', 'sign-in': 'Input needed · Sign in',
+    'manual': 'Input needed · Manual step', 'test': 'Stillwatch delivery test',
+}
+SESSION_VARS = {
+    'codex': 'CODEX_THREAD_ID', 'claude': 'CLAUDE_CODE_SESSION_ID',
+    'opencode': 'OPENCODE_SESSION_ID', 'grok': 'GROK_SESSION_ID',
+    'cursor': 'CURSOR_CONVERSATION_ID',
+}
 NOTIFICATIONS = {
     'permission_prompt': 'approval', 'agent_needs_input': 'question',
     'elicitation_dialog': 'question', 'elicitation_url_dialog': 'question',
@@ -49,12 +60,12 @@ def event_kind(client, data):
     return None
 
 
-def record_request(db, policy, client, kind, session, request, cwd='', pane=''):
+def record_request(db, policy, client, kind, session, request, cwd='', pane='', *, scope=''):
     """Store only a short locator. Never put the agent's JSON on D-Bus or in argv."""
     from .history import record
     if 'agent' not in policy.get('attention_rules', routing.DEFAULT_RULES):
         return None
-    app = CLIENTS[client]
+    app = SOURCES[client]
     if routing.excluded(app, policy):
         return None
     locator = [mesh.identity(db)[1]]
@@ -65,8 +76,74 @@ def record_request(db, policy, client, kind, session, request, cwd='', pane=''):
         locator.append('tmux ' + pane)
     # Keep simultaneous waits distinct without publishing native identifiers.
     locator.append('request ' + digest(client, session, request)[:8])
-    body = ' · '.join(locator) + '\nReturn to ' + app + ' to respond.'
-    return record(db, app, KINDS[kind], body, policy)
+    action = 'No action needed. This is a delivery test.' if kind == 'test' else f'Return to {app} to respond.'
+    body = ' · '.join(locator) + '\n' + action
+    return record(db, app, KINDS[kind], body, policy, agent_scope=scope)
+
+
+def ping(db, policy, client, kind, *, session=None):
+    """Queue one outstanding explicit request per agent, session and reason."""
+    if not (policy.get('enabled') or policy.get('present_attention')):
+        return None
+    if 'agent' not in policy.get('attention_rules', routing.DEFAULT_RULES) or routing.excluded(SOURCES[client], policy):
+        return None
+    pane = os.environ.get('TMUX_PANE', '')
+    cwd = os.getcwd()
+    session = session or os.environ.get(SESSION_VARS.get(client, '')) or pane or cwd
+    scope = digest(client, kind, session)
+    with db:
+        # Serialize simultaneous retries, including calls from separate shells.
+        if not db.in_transaction:
+            db.execute('BEGIN IMMEDIATE')
+        row = db.execute(
+            'SELECT e.event FROM agent_requests r JOIN mesh_events e ON r.event=e.event '
+            'JOIN notifications n ON n.id=e.notification WHERE r.scope=? AND n.attention_dismissed=0 '
+            'AND e.device=? LIMIT 1', (scope, mesh.identity(db)[0])).fetchone()
+        if row:
+            return row[0]
+        ident = record_request(db, policy, client, kind, session, uuid.uuid4().hex,
+                               cwd, pane, scope=scope)
+        return db.execute('SELECT e.event FROM mesh_events e JOIN agent_requests r ON r.event=e.event '
+                          'WHERE e.notification=? AND r.scope=?', (ident, scope)).fetchone()[0]
+
+
+def resolve(db, receipt):
+    """Withdraw an explicit ping from this machine. Never act on the underlying request."""
+    with db:
+        if not db.in_transaction:
+            db.execute('BEGIN IMMEDIATE')
+        row = db.execute(
+            'SELECT e.notification,n.attention_dismissed FROM agent_requests r '
+            'JOIN mesh_events e ON e.event=r.event JOIN notifications n ON n.id=e.notification '
+            'WHERE e.event=? AND r.scope IS NOT NULL AND e.device=?',
+            (receipt, mesh.identity(db)[0])).fetchone()
+        if row is None:
+            return False
+        if not row[1]:
+            mesh.dismiss(db, row[0])
+        return True
+
+
+def command(args):
+    from .decision import config
+    from .history import connect
+    db = connect()
+    try:
+        if args.command == 'resolve':
+            if not resolve(db, args.receipt):
+                print('No matching local agent ping.', file=sys.stderr)
+                return 1
+            print('Ping closed.')
+        else:
+            receipt = ping(db, config(), args.client, args.reason, session=args.session)
+            if not receipt:
+                print('Ping disabled. Check the agent rule, app exclusions and presentation mode.', file=sys.stderr)
+                return 1
+            # A receipt proves local capture only. The peer may be offline.
+            print(receipt)
+        return 0
+    finally:
+        db.close()
 
 
 def hook(client, stream=None):

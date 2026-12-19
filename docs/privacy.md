@@ -18,7 +18,11 @@ The Claude Code, Grok, and Cursor hooks read agent-supplied JSON on standard inp
 
 The optional Codex listener reads loaded session metadata through the local Unix socket. Metadata can include a preview, which is discarded. The listener does not request turns, resume threads, or answer approval requests. Its local wait table contains hashed thread identifiers and references to the corresponding events. `stillwatch agents remove codex` stops the listener.
 
-Synthetic requests use the local agent rule by default. Keep this rule enabled on the authority as well as the source to avoid sending synthetic labels to the model. A separate native terminal or app notification can contain actual prompt text. It follows ordinary desktop capture, sharing, and classification rules. Disabling an integration leaves previously recorded history intact.
+Synthetic requests use the local agent rule. An updated server with this rule disabled excludes tagged requests from classification. A separate native terminal or app notification can contain actual prompt text. It follows ordinary desktop capture, sharing, and classification rules. Disabling an integration leaves previously recorded history intact.
+
+The explicit `ping` command accepts a fixed client name and reason. It never requires the original prompt. It chooses a local session identifier from an optional `--session` label, a known client environment variable, the tmux pane, or the current directory. The local database stores a deduplication digest. The raw identifier and digest stay out of the shared event. Use non-sensitive labels, since command arguments can appear in shell history. The receipt is a Stillwatch event ID and cannot grant agent permissions.
+
+Installing hooks alone leaves agent instructions untouched. `agents install --guidance` also updates the selected clients' instruction files. The default paths are `~/.codex/AGENTS.md`, `~/.claude/CLAUDE.md`, `~/.grok/AGENTS.md`, `~/.config/opencode/AGENTS.md`, and `~/.cursor/rules/stillwatch.mdc`. The installer preserves existing instructions and refuses to replace a symlink or an unrelated Cursor rule.
 
 ## Credentials and diagnostics
 

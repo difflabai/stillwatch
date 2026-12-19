@@ -15,7 +15,7 @@ TERMINALS = {
 AGENTS = {
     'codex', 'openai codex', 'chatgpt', 'com.openai.codex', 'com.openai.chatgpt',
     'claude', 'claude code', 'com.anthropic.claude', 'opencode', 'open code',
-    'cursor', 'cursor agent', 'grok', 'grok bot', 'grok build',
+    'cursor', 'cursor agent', 'grok', 'grok bot', 'grok build', 'coding agent',
 }
 BROWSERS = {'brave', 'chromium', 'google chrome', 'firefox', 'org.mozilla.firefox'}
 CHAT = {'slack', 'mattermost', 'mattermost-desktop', 'mattermost desktop'}
@@ -29,8 +29,14 @@ PROMPT = re.compile(
     r'|(?:waiting for|needs?) (?:your )?(?:approval|input|permission|answer|decision)\b)'
 )
 AGENT_WAITING = re.compile(
-    r'(?:^|\s)(?:is waiting for you|needs your (?:approval|input|permission|answer|decision)'
+    r'(?:^|\s)(?:is waiting for you|needs your (?:approval|input|permission|answer|decision|attention)'
     r'|has a question for you|is waiting for your (?:approval|input|answer|decision))[.!…]?$'
+)
+ASKS_USER = re.compile(
+    r'^(?:(?:i|the agent|codex|claude(?: code)?|grok|opencode|cursor) needs? '
+    r'(?:your (?:approval|permission|input|decision|confirmation)|you to (?:approve|choose|confirm|sign in|log in))'
+    r'|(?:please|can you|could you) (?:approve|choose|confirm|sign in|log in)\b'
+    r'|(?:action|authentication|sign-in) required\b|waiting for (?:you|your response)\b)\b'
 )
 DIRECT = re.compile(
     r'(?:^|: )(?:direct message|new direct message|new message from \S+)(?:$|[:!\s])'
@@ -58,9 +64,12 @@ def priority(app, title, body, policy):
     if 'agent' in rules and source in AGENTS | TERMINALS:
         if PROMPT.match(heading):
             return 'agent'
-        if source in AGENTS and (AGENT_WAITING.search(heading) or
-                                 PROMPT.match(normalized(body.partition('\n')[0]))):
-            return 'agent'
+        if source in AGENTS:
+            for text in (heading, normalized(body.partition('\n')[0])):
+                if text.startswith(('no one ', 'nobody ', 'nothing ')):
+                    continue
+                if PROMPT.match(text) or AGENT_WAITING.search(text) or ASKS_USER.match(text):
+                    return 'agent'
     if 'direct' in rules and DIRECT.search(heading):
         if source in CHAT or (source in BROWSERS and
                               SLACK_ORIGIN.fullmatch(normalized(body.partition('\n')[0]))):
@@ -75,8 +84,21 @@ def route(db, ident, app, title, body, received, policy, *, local=False):
     state never travels as a decision and is replaced by the server's verdict.
     """
     from .decision import allow_alert, issue_key
-    category = priority(app, title, body, policy)
+    pending = mesh.pending_request(db, ident)
+    if pending:
+        from .agents import KINDS, SOURCES
+        category = ('agent' if 'agent' in policy.get('attention_rules', DEFAULT_RULES)
+                    and app in SOURCES.values() and title in KINDS.values() and not excluded(app, policy)
+                    else None)
+    else:
+        category = priority(app, title, body, policy)
     if not category:
+        if pending and policy.get('enabled') and mesh.can_classify(db):
+            # A peer may have enabled agent requests while this server has
+            # opted out. Never fall through to uploading the agent locator.
+            mesh.publish_decision(db, ident, 'excluded', None, 'other', 'attention',
+                                  mesh.fingerprint(app, title, body))
+            return True
         return False
     # An approval for a different session, path, or build number must not
     # disappear behind another open approval. Exact retries already coalesce.
@@ -89,7 +111,9 @@ def route(db, ident, app, title, body, received, policy, *, local=False):
                        "WHERE id=? AND decision='unclassified' AND attention_dismissed=0",
                        (category, key, ident))
         return False
-    if time.time() - received > policy.get('max_delay_seconds', 10):
+    # A pending agent request remains actionable after an offline exchange.
+    # Ordinary old desktop notifications still follow the stale-alert cutoff.
+    if not pending and time.time() - received > policy.get('max_delay_seconds', 10):
         decision = 'immediate_delayed'
     elif allow_alert(db, key, 'attention', policy.get('cooldown_seconds', 300)):
         decision = 'immediate'

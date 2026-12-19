@@ -36,6 +36,9 @@ def initialize(db):
     db.execute('INSERT OR IGNORE INTO mesh_identity VALUES (1,?,?)', (str(uuid.uuid4()), 'This device'))
     db.execute('CREATE TABLE IF NOT EXISTS mesh_events (event TEXT PRIMARY KEY, notification INTEGER NOT NULL, device TEXT NOT NULL, label TEXT NOT NULL)')
     db.execute('CREATE INDEX IF NOT EXISTS mesh_notification_idx ON mesh_events(notification)')
+    # A session key is local deduplication state. Peers need only the fact
+    # that this is a pending request, never the agent's session identifier.
+    db.execute('CREATE TABLE IF NOT EXISTS agent_requests (event TEXT PRIMARY KEY, scope TEXT)')
     db.execute('CREATE TABLE IF NOT EXISTS mesh_operations (seq INTEGER PRIMARY KEY AUTOINCREMENT, operation TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL)')
     db.execute('CREATE TABLE IF NOT EXISTS mesh_tombstones (event TEXT PRIMARY KEY)')
     db.execute('CREATE TABLE IF NOT EXISTS mesh_peers (peer TEXT PRIMARY KEY, sent INTEGER NOT NULL DEFAULT 0, received INTEGER NOT NULL DEFAULT 0)')
@@ -104,16 +107,26 @@ def _event(db, payload):
     else:
         ident = db.execute('INSERT INTO notifications(received,app,title,body,fingerprint) VALUES (?,?,?,?,?)', (payload['received'],payload['app'],payload['title'],payload['body'],digest)).lastrowid
     db.execute('INSERT INTO mesh_events VALUES (?,?,?,?)', (payload['event'],ident,payload['device'],payload['label']))
+    if payload.get('agent_wait'):
+        db.execute('INSERT INTO agent_requests(event) VALUES (?)', (payload['event'],))
     if db.execute('SELECT 1 FROM mesh_tombstones WHERE event=?', (payload['event'],)).fetchone():
         _dismiss(db, [payload['event']])
     return ident, created
 
-def capture(db, app, title, body, received=None):
+def capture(db, app, title, body, received=None, *, agent_scope=None):
     device,label=identity(db)
     payload={'event':str(uuid.uuid4()),'device':device,'label':label,'received':time.time() if received is None else received,'app':app,'title':title,'body':body}
+    if agent_scope is not None:
+        payload['agent_wait'] = True
     ident,created=_event(db,payload)
+    if agent_scope:
+        db.execute('UPDATE agent_requests SET scope=? WHERE event=?', (agent_scope, payload['event']))
     operation(db,'event',payload)
     return ident,created
+
+def pending_request(db, ident):
+    return db.execute('SELECT 1 FROM mesh_events e JOIN agent_requests r ON e.event=r.event '
+                      'WHERE e.notification=? LIMIT 1', (ident,)).fetchone() is not None
 
 def _dismiss(db, events):
     db.executemany('INSERT OR IGNORE INTO mesh_tombstones VALUES (?)', ((event,) for event in events))
@@ -156,6 +169,8 @@ def validate(item):
     _uuid(item.get('operation'))
     payload=item['payload']
     if item['kind']=='event':
+        if 'agent_wait' in payload and not isinstance(payload['agent_wait'], bool):
+            raise ValueError('invalid_agent_wait')
         key = payload.get('occurrence_key')
         if 'occurrence_key' in payload and (not isinstance(key, str) or len(key) != 64 or
                 any(char not in '0123456789abcdef' for char in key)):
@@ -227,6 +242,7 @@ def exchange(db, request):
 def prune(db):
     # Retain tiny dismissal tombstones so offline devices cannot revive handled events.
     db.execute('DELETE FROM mesh_events WHERE notification NOT IN (SELECT id FROM notifications)')
+    db.execute('DELETE FROM agent_requests WHERE event NOT IN (SELECT event FROM mesh_events)')
     db.execute("DELETE FROM mesh_operations WHERE kind IN ('event','decision') AND json_extract(payload,'$.event') NOT IN (SELECT event FROM mesh_events)")
 
 def sources(db, ident):

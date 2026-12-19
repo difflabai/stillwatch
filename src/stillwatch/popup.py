@@ -9,7 +9,7 @@ import gi
 gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
 from gi.repository import Adw, Gio, GLib, Gtk, Gdk, Gsk, Pango
-from .history import ACTIVE, connect
+from .history import ACTIVE, active_cards, connect
 from . import mesh
 
 SEVERE_DEMO = '--demo-severe' in sys.argv
@@ -96,7 +96,7 @@ class Attention(Adw.Application):
             else:
                 rows = [(-1, 'Coding Agent · Example', 'The agent needs your sudo approval', 'The agent is waiting for you to run a sudo command before it can continue.\n\nThis is a demonstration; no command needs to be run.', 'attention')]
         else:
-            rows = self.db.execute(f"SELECT id,app,title,body,severity FROM notifications WHERE {ACTIVE} ORDER BY (severity='severe') DESC,id DESC").fetchall()
+            rows = active_cards(self.db, newest=True)
         self.current = [row[0] for row in rows]
         for ident, app, title, body, severity in rows:
             card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)

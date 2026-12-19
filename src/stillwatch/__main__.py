@@ -1,6 +1,7 @@
 """Stillwatch command line; GUI/system dependencies load only when needed."""
 import argparse
 import json
+import sqlite3
 from pathlib import Path
 import sys
 import subprocess
@@ -16,14 +17,24 @@ def main():
     for command in ('uninstall', 'doctor', 'enable-ai', 'disable-ai', 'key', 'record', 'attention'):
         commands.add_parser(command)
     commands.add_parser('repair', help='Restore GNOME banner filtering without changing pairing or AI')
-    from .agents import CLIENTS
+    from .agents import CLIENTS, KINDS, SOURCES
     agents = commands.add_parser('agents', help='Manage local agent notification integrations')
     actions = agents.add_subparsers(dest='action', required=True)
     actions.add_parser('status')
     for action in ('install', 'remove'):
-        actions.add_parser(action).add_argument('clients', nargs='+', choices=tuple(CLIENTS))
+        group = actions.add_parser(action)
+        group.add_argument('clients', nargs='+', choices=tuple(CLIENTS))
+        if action == 'install':
+            group.add_argument('--guidance', action='store_true',
+                               help='Also add instructions for explicit pings to user-level agent rules')
     hook = commands.add_parser('agent', help='Receive an agent event as JSON on stdin')
     hook.add_argument('client', choices=tuple(c for c in CLIENTS if c != 'codex'))
+    ping = commands.add_parser('ping', help='Request human attention on this and paired desktops')
+    ping.add_argument('client', choices=tuple(SOURCES))
+    ping.add_argument('reason', nargs='?', choices=tuple(KINDS), default='question')
+    ping.add_argument('--session', help='Optional local deduplication label for a separate session')
+    resolve = commands.add_parser('resolve', help='Close an explicit ping made on this device')
+    resolve.add_argument('receipt', help='Receipt printed by stillwatch ping')
     view = commands.add_parser('view', help='Open notification history')
     view.add_argument('--smoke-test', action='store_true', help=argparse.SUPPRESS)
     view.add_argument('--capture', action='store_true', help=argparse.SUPPRESS)
@@ -66,10 +77,14 @@ def main():
     try:
         if args.command == 'agents':
             from .integrations import manage
-            return manage(args.action, getattr(args, 'clients', CLIENTS))
+            return manage(args.action, getattr(args, 'clients', CLIENTS),
+                          with_guidance=getattr(args, 'guidance', False))
         elif args.command == 'agent':
             from .agents import hook
             hook(args.client)
+        elif args.command in ('ping', 'resolve'):
+            from .agents import command
+            return command(args)
         elif args.command == 'phone':
             from . import phone
             if args.action == 'setup':
@@ -121,7 +136,7 @@ def main():
                 return install.repair()
             else:
                 {'uninstall': install.uninstall, 'enable-ai': install.activate_ai, 'disable-ai': install.disable_ai, 'key': install.save_key}[args.command]()
-    except (OSError, ValueError, RuntimeError, ImportError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, RuntimeError, ImportError, sqlite3.Error, subprocess.CalledProcessError) as error:
         # Credentials and notification content never go into diagnostic output.
         print(f'Stillwatch: {type(error).__name__}. Check dependencies, configuration, or the service journal.', file=sys.stderr)
         return 1

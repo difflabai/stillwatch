@@ -56,18 +56,32 @@ def prune(db):
 def plain(value):
     return html.unescape(re.sub(r'</?(?:b|i|u|a|img|span)(?:\s[^>]*)?/?>', '', str(value)))[:10000]
 
-def record(db, app, title, body, policy=None):
+def record(db, app, title, body, policy=None, *, agent_scope=None):
     app, title, body = plain(app)[:200], plain(title), plain(body)
     received = time.time()
     if (not policy or not (policy.get('enabled') or policy.get('present_attention'))
             or routing.excluded(app, policy)):
         ident = mesh.keep_local(db, app, title, body, received)
     else:
-        ident, created = mesh.capture(db, app, title, body, received=received)
+        ident, created = mesh.capture(db, app, title, body, received=received, agent_scope=agent_scope)
         if created:
             routing.route(db, ident, app, title, body, received, policy, local=True)
     prune(db)
     return ident
+
+def active_cards(db, *, newest=False):
+    """Give native agent requests the same origin context as hook-generated cards."""
+    order = 'DESC' if newest else 'ASC'
+    rows = db.execute(f"SELECT id,app,title,body,severity,category FROM notifications WHERE {ACTIVE} "
+                      f"ORDER BY (severity='severe') DESC,id {order}").fetchall()
+    cards = []
+    for ident, app, title, body, severity, category in rows:
+        if category == 'agent':
+            labels = mesh.sources(db, ident)
+            if labels and not any(body.startswith(label + ' · ') for label in labels):
+                app += ' · ' + ', '.join(labels)
+        cards.append((ident, app, title, body, severity))
+    return cards
 
 def search(db, query='', details=False):
     # Literal substring matching: user-entered % and _ are not wildcards.
@@ -141,7 +155,7 @@ def recorder():
         nonlocal fallback, retry_at
         if not presenting:
             return
-        rows = db.execute(f"SELECT id,app,title,body,severity FROM notifications WHERE {ACTIVE} ORDER BY (severity='severe') DESC,id").fetchall()
+        rows = active_cards(db)
         if not rows:
             return
         if controller.name_has_owner('io.github.difflabai.Stillwatch.Gate'):

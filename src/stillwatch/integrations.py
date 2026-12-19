@@ -52,6 +52,63 @@ def write_client_file(path, text):
             Path(temp.name).unlink(missing_ok=True)
 
 
+def guidance_path(client):
+    home = Path.home()
+    return {
+        'codex': Path(os.environ.get('CODEX_HOME') or home / '.codex') / 'AGENTS.md',
+        'claude': home / '.claude/CLAUDE.md',
+        'grok': home / '.grok/AGENTS.md',
+        'cursor': home / '.cursor/rules/stillwatch.mdc',
+        'opencode': CONFIG_HOME / 'opencode/AGENTS.md',
+    }[client]
+
+
+def guidance_text(client):
+    header = ('---\ndescription: Stillwatch attention requests\nalwaysApply: true\n---\n'
+              if client == 'cursor' else '')
+    return header + f'''
+<!-- BEGIN STILLWATCH AGENT PINGS -->
+## When you need the user to act
+
+Follow existing escalation instructions first. When work needs the user's own
+input, explain the exact request in this conversation. For a blocker described
+only in conversation, run `~/.local/bin/stillwatch ping {client} REASON`
+once on the machine running this session, including over SSH. Replace REASON
+with `approval`, `question`, `decision`, `sign-in`, or `manual`. Keep prompts,
+commands, and credentials out of the ping. Save the returned receipt and run
+`~/.local/bin/stillwatch resolve RECEIPT` on that machine when the request
+is answered or no longer relevant. A receipt or dismissal never grants consent.
+Skip pings for automatic permission dialogs, routine status, completion,
+optional follow-ups, and waits another agent can resolve. If pinging fails,
+still ask in the conversation.
+<!-- END STILLWATCH AGENT PINGS -->
+'''
+
+
+def guidance(client, action):
+    """Explicit opt-in. Only add or remove our own unchanged instructions."""
+    path = guidance_path(client)
+    if path.is_symlink():
+        raise ValueError('symlinked_guidance')
+    original = path.read_bytes().decode('utf-8') if path.exists() else ''
+    block = guidance_text(client)
+    if block in original:
+        if action != 'remove':
+            return True
+        remaining = original.replace(block, '', 1)
+        if remaining:
+            write_client_file(path, remaining)
+        else:
+            path.unlink()
+        return False
+    if action == 'install':
+        if ('STILLWATCH AGENT PINGS' in original or (client == 'cursor' and path.exists())):
+            raise ValueError('changed_guidance')
+        write_client_file(path, original + block)
+        return True
+    return False
+
+
 def configure(client, action):
     """Return whether the integration is configured, without loading any session."""
     if client == 'codex':
@@ -104,7 +161,7 @@ def configure(client, action):
     return entry in entries
 
 
-def manage(action, clients):
+def manage(action, clients, *, with_guidance=False):
     if not MANIFEST.exists():
         print('Install Stillwatch first.')
         return 1
@@ -115,9 +172,13 @@ def manage(action, clients):
             before = configure(client, 'status')
             enabled = configure(client, action) if action != 'status' else before
             restart |= client == 'codex' and enabled != before
-            print(CLIENTS[client], 'configured' if enabled else 'not configured')
+            state = 'configured' if enabled else 'not configured'
+            if with_guidance or action in ('remove', 'status'):
+                if guidance(client, action):
+                    state += ' with ping instructions'
+            print(CLIENTS[client], state)
         except (OSError, ValueError):
-            print(CLIENTS[client], 'configuration could not be safely updated. Check the hook file.')
+            print(CLIENTS[client], 'configuration could not be safely updated. Check hooks and instructions.')
             failed = True
     if restart:
         session_environment()
