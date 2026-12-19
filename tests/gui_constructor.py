@@ -20,7 +20,8 @@ with tempfile.TemporaryDirectory(prefix='stillwatch-gui-constructor-') as direct
     popup.DEMO=False
     app=popup.Attention()
     assert app.bus is not None and app.gate_subscription>0
-    ident=record(app.db,'Test Agent','Awaiting approval','A fictional agent request.')
+    ident=record(app.db,'Test Agent','Awaiting approval','A fictional agent request.',
+                 {'present_attention': True})
     app.current=[ident]
     app.close_requested()
     assert app.db.execute('SELECT attention_dismissed FROM notifications WHERE id=?',(ident,)).fetchone()[0]==1

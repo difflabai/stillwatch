@@ -2,7 +2,7 @@
 
 **Protect your attention. Direct it to what matters.**
 
-Stillwatch protects your attention across live events from all your apps. In AI mode, a decision model identifies what needs you now and brings it to your attention with persistent modals. Routine events stay in searchable notification history, so you can review them when you're ready.
+Stillwatch keeps desktop notifications in a searchable inbox. In AI mode, explicit agent requests and direct chat pings can open a persistent amber card immediately. A decision model checks other notifications for events that need attention. Routine activity stays in history.
 
 ![Stillwatch history with severe events first and colored attention categories](docs/screenshots/history.png)
 
@@ -11,7 +11,7 @@ Stillwatch protects your attention across live events from all your apps. In AI 
 - Saves notifications locally, including transient banners, with search and seven-day history.
 - Puts severe events first, then other important items, then routine activity.
 - Uses amber for ordinary attention requests and red for drop-everything incidents.
-- Suppresses repeat interruptions for five minutes per issue. The first alert is immediate; severe escalation can break cooldown.
+- Suppresses repeat interruptions for five minutes per issue. Severe escalation can break cooldown.
 - Keeps one outstanding modal per issue until you dismiss or mark it handled.
 - Shares deduplicated events and dismissals between paired devices over SSH. Handle an event once to handle it everywhere.
 - Offers an Android companion for phone capture and filtered alerts mirrored to a Pixel Watch. Phone cloud triage is off until you select apps.
@@ -58,9 +58,40 @@ The default installation records **local history only** and leaves existing noti
 
 Enter your NanoGPT API key at the hidden prompt. Alternatively, supply `NANOGPT_API_KEY` through your own environment. A service copy is stored in `~/.config/stillwatch/nanogpt.env` with mode `0600`; the key is never printed. NanoGPT API usage is paid from that key's account.
 
-Enabling AI sends each **new** notification's app, title, and up to 3,000 body characters to [NanoGPT's Decisions API](https://docs.nano-gpt.com/api-reference/endpoint/decisions), using pinned `typesafe/jev-1.13`. Typed choices classify importance, category, and severity. A popup requires the model's explicit interrupt choice. The general probability threshold is 0.85; agent requests use 0.65 so ordinary approvals and blocked work get attention without needing an emergency. Red still requires severe probability of at least 0.85. History is not retroactively uploaded. You can exclude apps using the policy's `excluded_apps` patterns.
+Stillwatch checks `excluded_apps` first. By default, two local rules recognize explicit agent requests and direct Slack or Mattermost pings. For example, a WezTerm notification titled `Question: Choose a target` opens an amber card without a model call. A browser message needs a matching Slack origin on its first body line to qualify for the direct chat rule. Ordinary channel updates and completion reports go through normal triage.
 
-Log out and back in once to load the GNOME extension. Until then, ordinary banners are off, the app uses a GTK modal fallback, and GNOME's native critical alerts can still bypass Do Not Disturb. GTK alone cannot block the entire Wayland desktop.
+For other **new** notifications, AI mode sends the app, title, and up to 3,000 body characters to [NanoGPT's Decisions API](https://docs.nano-gpt.com/api-reference/endpoint/decisions), using `typesafe/jev-1.13` by default. The model must explicitly choose to interrupt, with a probability of at least 0.85 for most categories or 0.65 for an agent request. Red requires a severe probability of at least 0.85. Local-only history stays private when you enable AI.
+
+### Check desktop delivery
+
+Run `stillwatch doctor` in your GNOME session. In AI or satellite mode, look for `recorder_filtering`, `gnome_gate`, and `app_delivery_outside_dnd`. On a satellite, `recent_server_sync` checks for a successful exchange with the pinned server during the last minute.
+
+If you see duplicate browser banners, run `stillwatch repair` and check again. Repair re-enables the Stillwatch extension, removes its explicit GNOME disable flag, restores the inbox shortcut, and turns off Do Not Disturb. Some apps stop sending notifications in Do Not Disturb. Leave desktop delivery enabled in the browser and on sites you want to hear from.
+
+The extension filters GNOME banners only while the recorder is listening in presentation mode. When the recorder stops, GNOME can show native banners again. If the extension hasn't loaded, log out and back in. Until then native banners can appear alongside the GTK fallback, which cannot block the entire Wayland desktop. In-page popups, browser permission prompts, and application sounds are outside GNOME's notification channel.
+
+### Connect agents
+
+Native desktop prompts work without installing hooks. For clients that can wait silently, install just the integrations you use on **each machine that runs agents**.
+
+```sh
+stillwatch agents install codex claude grok cursor opencode
+stillwatch agents status
+stillwatch doctor
+stillwatch agents remove cursor  # Disconnect one client
+```
+
+| Client | What opens a card | How Stillwatch listens |
+| --- | --- | --- |
+| Codex | A loaded session waits for approval or input for two seconds | Read-only status events from the existing local app-server socket |
+| Claude Code | Permission prompts, elicitation dialogs, and requests for input | `Notification` hook in `~/.claude/settings.json` |
+| Grok Build | Permission notifications, including plan review | `Notification` hook in `~/.grok/hooks/stillwatch.json` |
+| Cursor | An explicit request to decide, confirm, or unblock work in the last response line | `afterAgentResponse` hook in `~/.cursor/hooks.json` |
+| OpenCode | `permission.asked` and `question.asked` | Local plugin in `~/.config/opencode/plugins/stillwatch.js` |
+
+Codex needs `websockets>=15` in the Python environment running the recorder (the `codex` package extra). Check `codex_status_connected` in `stillwatch doctor`. The listener reconnects automatically and withdraws its own card when the wait ends. A terminal prompt can cover the same wait. Sessions outside the connected daemon still need desktop notifications.
+
+The other integrations take effect when the client loads its configuration. Start a new session if needed. `agents status` checks the files and policy. It cannot confirm a running client has loaded them. The hooks never approve, reject, or respond to a request. Synthetic cards contain a source device, a short request identifier, and, where available, the project folder name and tmux pane. See [agent privacy](docs/privacy.md#optional-agent-inputs).
 
 ## Use
 
@@ -68,7 +99,8 @@ Log out and back in once to load the GNOME extension. Until then, ordinary banne
 stillwatch view                  # Search history
 stillwatch demo                  # Fictional amber alert; no model call
 stillwatch demo --severe         # Fictional red alert; no model call
-stillwatch doctor               # Dependencies and shell compatibility
+stillwatch doctor                # Live recorder, extension, sync and Codex checks
+stillwatch repair                # Restore the GNOME filter and inbox shortcut
 stillwatch config               # Policy, never the API key
 stillwatch disable-ai            # Local history and restore native banners
 stillwatch uninstall             # Remove managed install; retain private data
@@ -78,7 +110,7 @@ AI mode adds **Super+Shift+N** for the inbox. **Mark handled** acknowledges an i
 
 The inbox displays 50 notifications per page to keep large archives responsive. Use **Previous** and **Next** to browse; search still covers the full retained history.
 
-Edit `~/.config/stillwatch/config.json`, then restart `systemctl --user restart stillwatch.service`. XDG overrides are honored for configuration, application files, and history. Core defaults include:
+Edit `~/.config/stillwatch/config.json`, then run `systemctl --user restart stillwatch.service` (or `stillwatch-server.service` on the authority). XDG overrides are honored for configuration, application files, and history. Set `attention_rules` to `[]` for model-only triage of desktop notifications. Removing `agent` also stops synthetic agent cards. Apply the same preferences on all paired devices.
 
 ```json
 {
@@ -86,6 +118,8 @@ Edit `~/.config/stillwatch/config.json`, then restart `systemctl --user restart 
   "model": "typesafe/jev-1.13",
   "threshold": 0.85,
   "category_thresholds": {"agent": 0.65},
+  "attention_rules": ["agent", "direct"],
+  "codex_status": false,
   "timeout_seconds": 5,
   "max_delay_seconds": 10,
   "cooldown_seconds": 300,
@@ -114,7 +148,7 @@ stillwatch sync status
 
 Both inboxes show the same events and attention state. Exact normalized app/title/body matches within five minutes merge into one item, with device labels showing where it arrived. Different bodies, numbers, and later occurrences remain separate. Each unique event is classified once on the AI device. Dismiss or mark handled on either device to close the matching attention cards on both. Offline changes catch up after reconnection; handled events are not revived by a retry.
 
-The server owns canonical classifications and the shared event state. Replica deliveries and dismissals are reconciled into it; clients accept classifications only from the pinned authority. Only an explicit `--authority` re-pair can replace that pin. The server uses `stillwatch-server.service`, attached to the user manager's default target rather than the graphical session, so with lingering it can classify even while its desktop is logged out.
+The server owns shared classifications. A satellite can show a local amber card for a new, explicit request even while offline. Only the capture and any dismissal travel to the server. Its decision replaces the provisional state without opening a second card. Only an explicit `--authority` re-pair can replace the pinned server. With lingering enabled, `stillwatch-server.service` can classify even while its desktop is logged out.
 
 The replica pairing service polls every two seconds over SSH. Notification content travels only between your paired devices and, when AI is enabled, from the server to NanoGPT. No public port or third-party sync server is created, and model credentials are not part of replication. Pre-existing history is not broadcast automatically. Pairing files and machine addresses remain in private runtime configuration.
 
@@ -143,7 +177,7 @@ This is separate from notification installation. It preserves vertical space wit
 
 Local state is in `~/.local/state/stillwatch/history.sqlite3`, with a `0700` directory and `0600` database. Ordinary history is bounded to seven days / 1,000 entries; unhandled important items remain until acknowledged. Installation backups, keys, and policy are local runtime files, never repository assets.
 
-The recorder monitors only desktop notification interfaces and relevant service ownership changes. It avoids counting Ubuntu's forwarded notification call twice. Notification text is displayed as plain text and is never executed or interpreted as model instructions.
+The desktop recorder monitors notification interfaces and relevant service ownership changes. It avoids counting Ubuntu's forwarded notification call twice. Optional agent integrations provide additional signals. Notification text is displayed as plain text and never executed.
 
 Classification runs asynchronously with four workers and a bounded queue. API errors and queue overload keep messages in history with a review label. Important decisions that arrive more than ten seconds late appear at the top of history without a stale popup. Cooldowns survive service restarts. Issue matching uses app, category, normalized topic, and context for generic titles; differently worded reports can be separate issues.
 
@@ -155,6 +189,7 @@ AI classification can be wrong. Stillwatch's AI mode deliberately suppresses nat
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 node --input-type=module --check < src/stillwatch/resources/extension/extension.js
 node tests/test_extension.mjs
+node tests/test_opencode.mjs
 dbus-run-session -- /usr/bin/python3 tests/gui_constructor.py
 dbus-run-session -- /usr/bin/python3 tests/gui_history.py
 PYTHONPATH=src python3 scripts/screenshots.py

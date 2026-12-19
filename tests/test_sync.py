@@ -168,6 +168,25 @@ class SharedStateTests(unittest.TestCase):
         self.settle()
         self.assertEqual(self.laptop.execute('SELECT decision FROM notifications').fetchone()[0],'immediate')
 
+    def test_only_successful_authority_exchanges_refresh_health(self):
+        server = mesh.identity(self.workstation)[0]
+        with self.workstation:
+            mesh.set_authority(self.workstation, server)
+        with patch.object(history, 'DATABASE', Path(self.directory.name) / 'laptop.sqlite3'), \
+             patch.object(sync.time, 'time', return_value=1000) as clock:
+            self.assertFalse(sync.authority_recent())
+            self.transfer()
+            self.assertTrue(sync.authority_recent())
+            clock.return_value += sync.SYNC_STALE_SECONDS + 1
+            with self.assertRaises(ValueError):
+                sync.once(self.laptop, 'fixture-peer', invoke=lambda _: b'{}')
+            self.assertFalse(sync.authority_recent())
+            self.transfer()
+            self.assertTrue(sync.authority_recent())
+            with self.laptop:
+                mesh.set_authority(self.laptop, str(uuid.uuid4()))
+            self.assertFalse(sync.authority_recent())
+
     def test_non_authority_decision_cannot_override_server(self):
         ident=self.add(self.laptop)
         self.settle()

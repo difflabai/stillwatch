@@ -9,7 +9,7 @@ import gi
 gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
 from gi.repository import Adw, Gio, GLib, Gtk, Gdk, Gsk, Pango
-from .history import connect
+from .history import ACTIVE, connect
 from . import mesh
 
 SEVERE_DEMO = '--demo-severe' in sys.argv
@@ -55,7 +55,7 @@ class Attention(Adw.Application):
             self.toolbar.add_css_class('attention-root')
             self.window.set_content(self.toolbar)
             header = Adw.HeaderBar()
-            header.set_title_widget(Adw.WindowTitle(title='Stillwatch', subtitle='Example preview' if DEMO else 'Selected by Jev · NanoGPT'))
+            header.set_title_widget(Adw.WindowTitle(title='Stillwatch', subtitle='Example preview' if DEMO else 'Needs your attention'))
             self.toolbar.add_top_bar(header)
             self.scroller = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
             self.toolbar.set_content(self.scroller)
@@ -63,7 +63,7 @@ class Attention(Adw.Application):
             self.scroller.set_child(self.list)
             if not DEMO:
                 def sync():
-                    active = [row[0] for row in self.db.execute("SELECT id FROM notifications WHERE decision='immediate' AND attention_dismissed=0 ORDER BY (severity='severe') DESC,id DESC")]
+                    active = [row[0] for row in self.db.execute(f"SELECT id FROM notifications WHERE {ACTIVE} ORDER BY (severity='severe') DESC,id DESC")]
                     if active != self.current:
                         self.render()
                         if not self.current:
@@ -96,7 +96,7 @@ class Attention(Adw.Application):
             else:
                 rows = [(-1, 'Coding Agent · Example', 'The agent needs your sudo approval', 'The agent is waiting for you to run a sudo command before it can continue.\n\nThis is a demonstration; no command needs to be run.', 'attention')]
         else:
-            rows = self.db.execute("SELECT id,app,title,body,severity FROM notifications WHERE decision='immediate' AND attention_dismissed=0 ORDER BY (severity='severe') DESC,id DESC").fetchall()
+            rows = self.db.execute(f"SELECT id,app,title,body,severity FROM notifications WHERE {ACTIVE} ORDER BY (severity='severe') DESC,id DESC").fetchall()
         self.current = [row[0] for row in rows]
         for ident, app, title, body, severity in rows:
             card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)

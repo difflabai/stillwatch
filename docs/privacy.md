@@ -8,9 +8,19 @@ Local-only installation does not call a model or upload history. The recorder st
 
 ## AI mode
 
-AI mode is explicit opt-in. New notification app/title/body text, local clock context, and the configured criteria are sent to `https://nano-gpt.com/api/v1/decisions`. Bodies are capped at 3,000 characters for classification. Stored history is not replayed or uploaded. Hosting/provider retention is governed by NanoGPT and the chosen upstream model; local storage does not imply that a cloud request is private or zero-retention.
+AI mode is explicit opt-in. The authority first checks exclusions and the configured attention rules. Matching rule-based requests need no cloud call. For other new events, the app, title, body, local clock context, and configured criteria are sent to `https://nano-gpt.com/api/v1/decisions`. Bodies are capped at 3,000 characters for classification. Provider retention depends on NanoGPT and the upstream model.
 
-`excluded_apps` accepts case-insensitive shell-style patterns matching the notification's app label or GTK app ID. Excluded apps stay in local history and are not classified remotely. For example, use your actual sensitive app identifiers in your own configuration; no exclusion list is prefilled from another user's applications.
+`excluded_apps` accepts case-insensitive shell-style patterns matching the notification's app label or GTK app ID. Desktop events excluded at capture and local-only history have no shared delivery record. They cannot be queued for a future peer or model. An event that reaches the server from a peer is already shared. An exclusion on the server prevents classification there. Configure sensitive apps on each device where they run.
+
+## Optional agent inputs
+
+The Claude Code, Grok, and Cursor hooks read agent-supplied JSON on standard input. The Cursor hook checks the last line of a response for a specific request. The OpenCode plugin passes the event type, session and request identifiers, and directory. Stillwatch discards the raw hook payload. The recorder keeps a display label, request kind, source device, short digest, and when available a project directory basename and tmux pane. These labels can identify a project. They appear on cards and replicate to paired devices.
+
+The optional Codex listener reads loaded session metadata through the local Unix socket. Metadata can include a preview, which is discarded. The listener does not request turns, resume threads, or answer approval requests. Its local wait table contains hashed thread identifiers and references to the corresponding events. `stillwatch agents remove codex` stops the listener.
+
+Synthetic requests use the local agent rule by default. Keep this rule enabled on the authority as well as the source to avoid sending synthetic labels to the model. A separate native terminal or app notification can contain actual prompt text. It follows ordinary desktop capture, sharing, and classification rules. Disabling an integration leaves previously recorded history intact.
+
+## Credentials and diagnostics
 
 The API key is read from `NANOGPT_API_KEY` or Stillwatch's own private credential file. The installer never scans unrelated environment files, processes, keyrings or applications to find a key. Keys are not placed in command arguments, notification text, screenshot fixtures, logs or repository assets.
 

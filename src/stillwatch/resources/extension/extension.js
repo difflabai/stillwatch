@@ -17,24 +17,38 @@ export default class AttentionGate extends Extension {
         this._retry = 0;
         this._dialog = new ModalDialog.ModalDialog({styleClass: 'attention-gate-modal', destroyOnClose: false, shouldFadeIn: false, shouldFadeOut: false});
         this._injections = new InjectionManager();
-        // The separate decision service owns urgent cards. No original banner,
-        // including app-declared CRITICAL notifications, bypasses that decision.
-        this._injections.overrideMethod(MessageTray.MessageTray.prototype, '_showNotification', () => function () {
+        const gate = this;
+        // Keep the desktop out of Do Not Disturb so apps still submit events.
+        // If the recorder stops, immediately return to GNOME's own behavior.
+        this._filtering = false;
+        this._watch = Gio.bus_watch_name(Gio.BusType.SESSION,
+            'io.github.difflabai.Stillwatch.Filtering', Gio.BusNameWatcherFlags.NONE,
+            () => {
+                this._filtering = true;
+                Main.messageTray._notificationQueue = [];
+                if (Main.messageTray._banner)
+                    Main.messageTray._hideNotification(false);
+            },
+            () => {
+                this._filtering = false;
+                this._queue.clear();
+                this._dismissed.clear();
+                this._render();
+            });
+        this._injections.overrideMethod(MessageTray.MessageTray.prototype, '_showNotification', original => function () {
+            if (!gate._filtering)
+                return original.call(this);
             this._notificationQueue = [];
             this.emit('queue-changed');
         });
-        Main.messageTray._notificationQueue = [];
-        if (Main.messageTray._banner)
-            Main.messageTray._hideNotification(false);
         this._export = Gio.DBusExportedObject.wrapJSObject(IFACE, this);
         this._export.export(Gio.DBus.session, '/io/github/difflabai/Stillwatch/Gate');
         this._name = Gio.bus_own_name(Gio.BusType.SESSION, 'io.github.difflabai.Stillwatch.Gate', Gio.BusNameOwnerFlags.NONE, null, null, null);
         this._handlingNative = false;
-        const gate = this;
         this._injections.overrideMethod(MessageTray.Notification.prototype, 'destroy', original => function (reason = MessageTray.NotificationDestroyedReason.DISMISSED) {
             // Observe an explicit dismissal before Source's destroy handler runs.
             // Expiry, replacement and source shutdown never acknowledge an event.
-            if (!gate._handlingNative && !this.source?._inDestruction &&
+            if (gate._filtering && !gate._handlingNative && !this.source?._inDestruction &&
                 reason === MessageTray.NotificationDestroyedReason.DISMISSED) {
                 const apps = gate._sourceNames(this.source);
                 if (apps.length)
@@ -58,7 +72,9 @@ export default class AttentionGate extends Extension {
                     }
                     if (signal === 'Withdraw') {
                         const [ident] = parameters.deep_unpack();
-                        this._dismissed.add(ident);
+                        // Withdrawal ends the dismiss/echo race. SQLite may
+                        // reuse a row ID after history has been cleared.
+                        this._dismissed.delete(ident);
                         this._queue.delete(ident);
                         this._render();
                         return;
@@ -92,7 +108,10 @@ export default class AttentionGate extends Extension {
     _app(text) {
         const name = this._normal(text).replace(/\.desktop$/, '');
         return ({'com.slack.slack': 'slack', 'org.gnome.nautilus': 'files',
-            'brave browser': 'brave', 'com.brave.browser': 'brave'})[name] ?? name;
+            'brave browser': 'brave', 'com.brave.browser': 'brave', 'brave-browser': 'brave',
+            'brave_brave': 'brave', 'google-chrome': 'google chrome', 'com.google.chrome': 'google chrome',
+            'chromium-browser': 'chromium', 'chromium_chromium': 'chromium',
+            'org.chromium.chromium': 'chromium'})[name] ?? name;
     }
 
     _sourceNames(source) {
@@ -127,6 +146,16 @@ export default class AttentionGate extends Extension {
         return label;
     }
 
+    _retryOpen() {
+        if (!this._retry) {
+            this._retry = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 1, () => {
+                this._retry = 0;
+                this._render();
+                return GLib.SOURCE_REMOVE;
+            });
+        }
+    }
+
     _render() {
         const item = [...this._queue.values()].sort((a, b) => Number(b.severity === 'severe') - Number(a.severity === 'severe'))[0];
         if (!item) {
@@ -140,13 +169,7 @@ export default class AttentionGate extends Extension {
         // Wait for any existing system modal (e.g. authentication) to finish.
         // This is a retry for a modal grab, never an expiry timer.
         if (Main.modalCount > (this._dialog._hasModal ? 1 : 0) || Main.sessionMode.isLocked) {
-            if (!this._retry) {
-                this._retry = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 1, () => {
-                    this._retry = 0;
-                    this._render();
-                    return GLib.SOURCE_REMOVE;
-                });
-            }
+            this._retryOpen();
             return;
         }
         const severe = item.severity === 'severe';
@@ -174,11 +197,16 @@ export default class AttentionGate extends Extension {
         }});
         dismiss.add_style_class_name('attention-gate-dismiss');
         this._dialog.setInitialKeyFocus(dismiss);
-        this._dialog.open();
-        dismiss.grab_key_focus();
+        if (this._dialog.open())
+            dismiss.grab_key_focus();
+        else
+            this._retryOpen();
     }
 
     disable() {
+        if (this._watch)
+            Gio.bus_unwatch_name(this._watch);
+        this._filtering = false;
         if (this._retry)
             GLib.source_remove(this._retry);
         this._retry = 0;

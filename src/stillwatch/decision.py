@@ -12,6 +12,7 @@ import urllib.request
 import fnmatch
 
 from .paths import CONFIG_DIR
+from .routing import DEFAULT_RULES
 POLICY = CONFIG_DIR / "config.json"
 INSTRUCTIONS = (
     'Choose whether this desktop notification should interrupt the user now. Important examples '
@@ -55,7 +56,7 @@ def allow_alert(db, fingerprint, severity, cooldown_seconds=300, now=None):
     now = time.time() if now is None else now
     previous = db.execute('SELECT last_alert,severity FROM attention_cooldowns WHERE issue_key=?', (fingerprint,)).fetchone()
     escalation = previous and severity == 'severe' and previous[1] != 'severe'
-    active = db.execute("SELECT 1 FROM notifications WHERE issue_key=? AND decision='immediate' AND attention_dismissed=0 LIMIT 1", (fingerprint,)).fetchone()
+    active = db.execute("SELECT 1 FROM notifications WHERE issue_key=? AND decision IN ('immediate','immediate_local') AND attention_dismissed=0 LIMIT 1", (fingerprint,)).fetchone()
     if not escalation and (active or (previous and now - previous[0] < cooldown_seconds)):
         return False
     db.execute('INSERT OR REPLACE INTO attention_cooldowns(issue_key,last_alert,severity) VALUES (?,?,?)', (fingerprint, now, severity))
@@ -63,17 +64,18 @@ def allow_alert(db, fingerprint, severity, cooldown_seconds=300, now=None):
 
 def wants_attention(result, policy):
     # Agent means an agent needs a human, not merely that an agent emitted text.
-    # Still require the model's explicit interrupt choice; no keyword bypass.
+    # The model path always requires the explicit interrupt choice.
     thresholds = policy.get('category_thresholds', {'agent': .65})
     threshold = thresholds.get(result['category'], policy.get('threshold', .85))
     return result.get('attention_choice') == 'interrupt' and result['probability'] >= threshold
 
 def config():
-    if not POLICY.exists():
-        return {'enabled': False}
-    result = json.loads(POLICY.read_text())
+    result = json.loads(POLICY.read_text()) if POLICY.exists() else {'enabled': False}
     if not isinstance(result, dict) or not isinstance(result.get('enabled', False), bool):
         raise ValueError('invalid_policy')
+    if any(not isinstance(result.get(field, False), bool)
+           for field in ('codex_status', 'present_attention', 'server_mode')):
+        raise ValueError('invalid_policy_flag')
     for name, default in [('threshold', .85), ('timeout_seconds', 5), ('max_delay_seconds', 10), ('cooldown_seconds', 300)]:
         value = result.get(name, default)
         if isinstance(value, bool) or not isinstance(value, (float, int)) or not math.isfinite(value):
@@ -84,6 +86,11 @@ def config():
             raise ValueError('invalid_interval')
     if not isinstance(result.get('excluded_apps', []), list) or not all(isinstance(app, str) for app in result.get('excluded_apps', [])):
         raise ValueError('invalid_exclusions')
+    if 'attention_rules' in result and (not isinstance(result['attention_rules'], list) or
+            any(rule not in DEFAULT_RULES for rule in result['attention_rules'])):
+        raise ValueError('invalid_attention_rules')
+    result.setdefault('attention_rules', list(DEFAULT_RULES))
+    result.setdefault('codex_status', False)
     thresholds = result.get('category_thresholds', {'agent': .65})
     if not isinstance(thresholds, dict) or any(category not in CATEGORIES or isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= 1 for category, value in thresholds.items()):
         raise ValueError('invalid_category_thresholds')

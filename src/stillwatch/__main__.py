@@ -15,6 +15,15 @@ def main():
     installer.add_argument('--enable-ai', action='store_true', help='Opt into sending new notification text to NanoGPT')
     for command in ('uninstall', 'doctor', 'enable-ai', 'disable-ai', 'key', 'record', 'attention'):
         commands.add_parser(command)
+    commands.add_parser('repair', help='Restore GNOME banner filtering without changing pairing or AI')
+    from .agents import CLIENTS
+    agents = commands.add_parser('agents', help='Manage local agent notification integrations')
+    actions = agents.add_subparsers(dest='action', required=True)
+    actions.add_parser('status')
+    for action in ('install', 'remove'):
+        actions.add_parser(action).add_argument('clients', nargs='+', choices=tuple(CLIENTS))
+    hook = commands.add_parser('agent', help='Receive an agent event as JSON on stdin')
+    hook.add_argument('client', choices=tuple(c for c in CLIENTS if c != 'codex'))
     view = commands.add_parser('view', help='Open notification history')
     view.add_argument('--smoke-test', action='store_true', help=argparse.SUPPRESS)
     view.add_argument('--capture', action='store_true', help=argparse.SUPPRESS)
@@ -55,7 +64,13 @@ def main():
     phone_commands.add_parser('status')
     args = parser.parse_args()
     try:
-        if args.command == 'phone':
+        if args.command == 'agents':
+            from .integrations import manage
+            return manage(args.action, getattr(args, 'clients', CLIENTS))
+        elif args.command == 'agent':
+            from .agents import hook
+            hook(args.client)
+        elif args.command == 'phone':
             from . import phone
             if args.action == 'setup':
                 phone.setup(args.bind, args.port)
@@ -94,14 +109,16 @@ def main():
             profile.apply(args.terminal, args.quiet_crash_reports) if args.action == 'apply' else profile.restore()
         elif args.command == 'config':
             from .decision import config
-            fields = {'enabled','server_mode','present_attention','model','threshold','category_thresholds','timeout_seconds','max_delay_seconds','cooldown_seconds','excluded_apps','instructions','criteria'}
+            fields = {'enabled','server_mode','present_attention','model','threshold','category_thresholds','attention_rules','codex_status','timeout_seconds','max_delay_seconds','cooldown_seconds','excluded_apps','instructions','criteria'}
             print(json.dumps({key:value for key,value in config().items() if key in fields}, indent=2))
         else:
             from . import install
             if args.command == 'install':
                 install.install(args.dry_run, args.enable_ai)
             elif args.command == 'doctor':
-                return 0 if all(install.doctor().values()) else 1
+                return 0 if all(install.doctor(runtime=True).values()) else 1
+            elif args.command == 'repair':
+                return install.repair()
             else:
                 {'uninstall': install.uninstall, 'enable-ai': install.activate_ai, 'disable-ai': install.disable_ai, 'key': install.save_key}[args.command]()
     except (OSError, ValueError, RuntimeError, ImportError, subprocess.CalledProcessError) as error:

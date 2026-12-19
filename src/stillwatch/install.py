@@ -14,6 +14,7 @@ import sys
 from .paths import CONFIG_HOME, DATA_HOME, CONFIG_DIR, DATA_DIR, STATE_DIR, GATE_UUID, private_write
 from .decision import INSTRUCTIONS, CRITERIA, classify, config
 from .settings import Settings
+from .routing import DEFAULT_RULES
 
 RESOURCES = Path(__file__).parent / 'resources'
 MANIFEST = STATE_DIR / 'installation.json'
@@ -38,7 +39,25 @@ def locations():
         'application': DATA_DIR / 'app',
     }
 
-def doctor():
+def presentation_status(codex=False):
+    """Check the live D-Bus owners; presence in enabled-extensions isn't sufficient."""
+    import dbus
+    bus = dbus.SessionBus(private=True)
+    try:
+        prefix = 'io.github.difflabai.Stillwatch.'
+        results = {
+            'recorder_filtering': bool(bus.name_has_owner(prefix + 'Filtering')),
+            'gnome_gate': bool(bus.name_has_owner(prefix + 'Gate')),
+            'app_delivery_outside_dnd': Settings.get('org.gnome.desktop.notifications', 'show-banners') == 'true',
+        }
+        if codex:
+            results['codex_status_connected'] = bool(bus.name_has_owner(prefix + 'Codex'))
+        return results
+    finally:
+        bus.close()
+
+
+def doctor(runtime=False):
     session_environment()
     results = {}
     for module in ('gi', 'dbus'):
@@ -60,6 +79,17 @@ def doctor():
     except (OSError, subprocess.CalledProcessError):
         results['gnome_50'] = False
     results['session_bus'] = bool(os.environ.get('DBUS_SESSION_BUS_ADDRESS'))
+    if runtime and MANIFEST.exists() and results['dbus'] and results['session_bus']:
+        policy = config()
+        if policy.get('enabled') or policy.get('present_attention'):
+            results.update(presentation_status(policy.get('codex_status', False)))
+            if policy.get('present_attention') and not policy.get('enabled'):
+                from .sync import authority_recent
+                results['recent_server_sync'] = authority_recent()
+                if not results['recent_server_sync']:
+                    print('No exchange with the pinned server in the last minute. Check stillwatch sync status.')
+            if not results['gnome_gate'] or not results['app_delivery_outside_dnd']:
+                print('Run stillwatch repair in your GNOME session to restore banner filtering.')
     for name, present in results.items():
         print(f'{name}: {"available" if present else "missing"}')
     return results
@@ -68,6 +98,8 @@ def default_config():
     return {
         'enabled': False, 'model': 'typesafe/jev-1.13', 'threshold': .85,
         'category_thresholds': {'agent': .65},
+        'attention_rules': list(DEFAULT_RULES),
+        'codex_status': False,
         'timeout_seconds': 5, 'max_delay_seconds': 10, 'cooldown_seconds': 300,
         'key_file': str(CONFIG_DIR / 'nanogpt.env'), 'excluded_apps': [],
         'instructions': INSTRUCTIONS, 'criteria': CRITERIA,
@@ -119,7 +151,7 @@ def install(dry_run=False, enable_ai=False):
     for file in source.rglob('*'):
         if file.is_file() and '__pycache__' not in file.parts and file.suffix in ('.py', '.js', '.css', '.json', '.svg'):
             write(paths['application'] / 'stillwatch' / file.relative_to(source), file.read_bytes())
-    launcher = ('#!/bin/sh\nexport PYTHONPATH=' + shlex.quote(str(paths['application'])) + '\nexec ' + shlex.quote(sys.executable) + ' -m stillwatch "$@"\n')
+    launcher = ('#!/bin/sh\nexport PYTHONSAFEPATH=1\nexport PYTHONPATH=' + shlex.quote(str(paths['application'])) + '\nexec ' + shlex.quote(sys.executable) + ' -m stillwatch "$@"\n')
     write(paths['launcher'], launcher.encode())
     paths['launcher'].chmod(0o755)
     service = f'''[Unit]
@@ -162,6 +194,8 @@ StartupNotify=true
         private_write(CONFIG_DIR / 'config.json', json.dumps(default_config(), indent=2))
     subprocess.run(['systemctl', '--user', 'daemon-reload'], check=True)
     start_recorder(config())
+    if (CONFIG_DIR / 'pairing.json').exists():
+        subprocess.run(['systemctl', '--user', 'try-restart', 'stillwatch-sync.service'], check=True)
     if enable_ai:
         activate_ai()
     print('Installed Stillwatch. Open it from your app launcher or run stillwatch view.')
@@ -224,12 +258,19 @@ def activate_ai():
 
 def enable_presentation():
     settings = Settings()
+    disabled = ast.literal_eval(settings.get('org.gnome.shell', 'disabled-extensions').removeprefix('@as '))
+    # GNOME can keep the same UUID in *both* lists. The explicit disable wins.
+    if GATE_UUID in disabled:
+        settings.set('org.gnome.shell', 'disabled-extensions',
+                     repr([item for item in disabled if item != GATE_UUID]), 'ai')
     enabled = ast.literal_eval(settings.get('org.gnome.shell', 'enabled-extensions').removeprefix('@as '))
     if GATE_UUID not in enabled:
         enabled.append(GATE_UUID)
     settings.set('org.gnome.shell', 'enabled-extensions', repr(enabled), 'ai')
     settings.set('org.gnome.shell', 'disable-user-extensions', 'false', 'ai')
-    settings.set('org.gnome.desktop.notifications', 'show-banners', 'false', 'ai')
+    # Some clients (including Mattermost) stop posting to D-Bus in DND.
+    # The extension gates banners while the recorder is available.
+    settings.set('org.gnome.desktop.notifications', 'show-banners', 'true', 'ai')
     # Add a single shortcut without changing other custom shortcuts.
     path = '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/stillwatch/'
     schema = 'org.gnome.settings-daemon.plugins.media-keys'
@@ -241,6 +282,26 @@ def enable_presentation():
     if path not in paths:
         paths.append(path)
     settings.set(schema, 'custom-keybindings', repr(paths), 'shortcut')
+
+
+def repair():
+    """Restore presentation without changing the classifier, credentials or pairing."""
+    session_environment()
+    policy = config()
+    if not MANIFEST.exists() or not (policy.get('enabled') or policy.get('present_attention')):
+        print('Install Stillwatch and configure AI or satellite mode before repairing presentation.')
+        return 1
+    if not presentation_status()['recorder_filtering']:
+        print('The filtering recorder is unavailable. Check the service or update the installation first.')
+        return 1
+    enable_presentation()
+    if shutil.which('gdbus'):
+        subprocess.run(['gdbus', 'wait', '--session', '--timeout', '3', APPLICATION_ID + '.Gate'], check=False)
+    if not presentation_status()['gnome_gate']:
+        print('GNOME settings restored. If the extension is not loaded, log out and back in.')
+    else:
+        print('Restored GNOME banner filtering. Classification and pairing are unchanged.')
+    return 0
 
 def satellite(device_label):
     session_environment()
@@ -291,6 +352,9 @@ def uninstall():
     session_environment()
     if not MANIFEST.exists():
         raise RuntimeError('No Stillwatch installation manifest was found.')
+    from .agents import CLIENTS
+    from .integrations import manage
+    manage('remove', CLIENTS)
     disable_ai()
     subprocess.run(['systemctl', '--user', 'disable', '--now', 'stillwatch-sync.service'], check=False)
     subprocess.run(['systemctl', '--user', 'disable', '--now', 'stillwatch.service'], check=False)

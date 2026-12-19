@@ -18,6 +18,10 @@ class Settings:
         if entry is None:
             entry = dict(schema=schema, key=key, before=previous, after=value, scope=scope)
             self.entries.append(entry)
+        elif previous != entry['after']:
+            # A repair must not make newer shortcuts or extensions disappear
+            # when this scope is later restored.
+            entry['before'] = previous
         # Write the undo record before mutation, including interrupted installs.
         private_write(self.path, json.dumps(self.entries, indent=2))
         subprocess.run(['gsettings', 'set', schema, key, value], check=True)

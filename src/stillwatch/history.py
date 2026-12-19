@@ -1,7 +1,6 @@
 #!/usr/bin/python3
 """A bounded, local notification archive and native GNOME history browser."""
 import datetime as dt
-import fnmatch
 from concurrent.futures import ThreadPoolExecutor
 import html
 import os
@@ -14,13 +13,14 @@ import time
 
 os.umask(0o077)
 from .paths import STATE_DIR
-from . import mesh
+from . import mesh, routing
 STATE = STATE_DIR
 STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
 DATABASE = STATE / 'history.sqlite3'
 MAX_ROWS = 1000
 PAGE_SIZE = 50
 RETENTION = 7 * 86400
+ACTIVE = "decision IN ('immediate','immediate_local') AND attention_dismissed=0"
 
 def connect():
     db = sqlite3.connect(DATABASE, timeout=5)
@@ -46,8 +46,8 @@ def connect():
     return db
 
 def prune(db):
-    db.execute("DELETE FROM notifications WHERE received < ? AND NOT (decision IN ('immediate','immediate_delayed') AND attention_dismissed=0)", (time.time() - RETENTION,))
-    db.execute("DELETE FROM notifications WHERE id NOT IN (SELECT id FROM notifications ORDER BY id DESC LIMIT ?) AND NOT (decision IN ('immediate','immediate_delayed') AND attention_dismissed=0)", (MAX_ROWS,))
+    db.execute("DELETE FROM notifications WHERE received < ? AND NOT (decision IN ('immediate','immediate_local','immediate_delayed') AND attention_dismissed=0)", (time.time() - RETENTION,))
+    db.execute("DELETE FROM notifications WHERE id NOT IN (SELECT id FROM notifications ORDER BY id DESC LIMIT ?) AND NOT (decision IN ('immediate','immediate_local','immediate_delayed') AND attention_dismissed=0)", (MAX_ROWS,))
     db.execute('DELETE FROM attention_cooldowns WHERE last_alert < ?', (time.time() - RETENTION,))
     from . import mesh
     mesh.prune(db)
@@ -56,9 +56,16 @@ def prune(db):
 def plain(value):
     return html.unescape(re.sub(r'</?(?:b|i|u|a|img|span)(?:\s[^>]*)?/?>', '', str(value)))[:10000]
 
-def record(db, app, title, body):
-    from . import mesh
-    ident, _ = mesh.capture(db, plain(app)[:200], plain(title), plain(body))
+def record(db, app, title, body, policy=None):
+    app, title, body = plain(app)[:200], plain(title), plain(body)
+    received = time.time()
+    if (not policy or not (policy.get('enabled') or policy.get('present_attention'))
+            or routing.excluded(app, policy)):
+        ident = mesh.keep_local(db, app, title, body, received)
+    else:
+        ident, created = mesh.capture(db, app, title, body, received=received)
+        if created:
+            routing.route(db, ident, app, title, body, received, policy, local=True)
     prune(db)
     return ident
 
@@ -67,7 +74,8 @@ def search(db, query='', details=False):
     query = query.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
     term = '%' + query + '%'
     columns = 'id,received,app,title,body,decision,category,attention_dismissed,severity' if details else 'received,app,title,body'
-    return db.execute(f"SELECT {columns} FROM notifications WHERE (received >= ? OR (decision IN ('immediate','immediate_delayed') AND attention_dismissed=0)) AND (app LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\') ORDER BY CASE WHEN decision IN ('immediate','immediate_delayed') AND attention_dismissed=0 AND severity='severe' THEN 0 WHEN decision IN ('immediate','immediate_delayed') AND attention_dismissed=0 THEN 1 WHEN decision LIKE 'immediate%' THEN 2 ELSE 3 END,id DESC LIMIT ?", (time.time() - RETENTION, term, term, term, MAX_ROWS)).fetchall()
+    pending = "decision IN ('immediate','immediate_local','immediate_delayed') AND attention_dismissed=0"
+    return db.execute(f"SELECT {columns} FROM notifications WHERE (received >= ? OR ({pending})) AND (app LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\') ORDER BY CASE WHEN {pending} AND severity='severe' THEN 0 WHEN {pending} THEN 1 WHEN decision LIKE 'immediate%' THEN 2 ELSE 3 END,id DESC LIMIT ?", (time.time() - RETENTION, term, term, term, MAX_ROWS)).fetchall()
 
 def recorder():
     import dbus
@@ -88,6 +96,12 @@ def recorder():
     pending = set()
     pending_ids = set()
     popup = [sys.executable, '-m', 'stillwatch', 'attention']
+    presenting = policy.get('enabled') or policy.get('present_attention')
+    if not presenting:
+        with db:
+            mesh.protect_unpaired_history(db)
+    fallback = None
+    retry_at = 0
     controller = dbus.SessionBus(private=True)
     controller_name = dbus.service.BusName('io.github.difflabai.Stillwatch.Controller', bus=controller, do_not_queue=True)
     class AttentionSignals(dbus.service.Object):
@@ -102,6 +116,8 @@ def recorder():
             pass
     attention_signals = AttentionSignals(controller_name, '/io/github/difflabai/Stillwatch/Attention')
     shown_ids = set()
+    codex_connected = None
+    codex_name = None
     handled_ids = {row[0] for row in db.execute('SELECT id FROM notifications WHERE attention_dismissed=1')}
     def dismissed(ident):
         mesh.dismiss(db, int(ident))
@@ -117,19 +133,37 @@ def recorder():
             digests = {mesh.fingerprint(app, plain(data['title']), plain(data['body'])) for app in apps}
             for ident, digest in db.execute('SELECT id,fingerprint FROM notifications WHERE attention_dismissed=0').fetchall():
                 if digest in digests:
-                    mesh.dismiss(db, ident)
+                    mesh.dismiss(db, ident, explicit=False)
         except (ValueError, KeyError, TypeError):
             print('Native dismissal rejected.', flush=True)
     controller.add_signal_receiver(native_dismissed, signal_name='NativeDismissed', dbus_interface='io.github.difflabai.Stillwatch.Gate', bus_name='io.github.difflabai.Stillwatch.Gate')
     def show_attention():
-        rows = db.execute("SELECT id,app,title,body,severity FROM notifications WHERE decision='immediate' AND attention_dismissed=0 ORDER BY id").fetchall()
-        shown_ids.update(row[0] for row in rows)
+        nonlocal fallback, retry_at
+        if not presenting:
+            return
+        rows = db.execute(f"SELECT id,app,title,body,severity FROM notifications WHERE {ACTIVE} ORDER BY (severity='severe') DESC,id").fetchall()
+        if not rows:
+            return
         if controller.name_has_owner('io.github.difflabai.Stillwatch.Gate'):
             for ident, app, title, body, severity in rows:
-                attention_signals.Show(__import__('json').dumps({'id': ident, 'app': app, 'title': title, 'body': body, 'severity': severity}))
+                if ident not in shown_ids:
+                    attention_signals.Show(__import__('json').dumps({'id': ident, 'app': app, 'title': title, 'body': body, 'severity': severity}))
+                    shown_ids.add(ident)
+        elif (not controller.name_has_owner('io.github.difflabai.Stillwatch.Attention')
+              and (fallback is None or fallback.poll() is not None)
+              and time.monotonic() >= retry_at
+              and (os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY'))):
+            # The GTK app follows all active rows. Keep retrying a failed launch
+            # without spawning a process for every notification in a burst.
+            retry_at = time.monotonic() + 5
+            fallback = subprocess.Popen(popup, stdout=subprocess.DEVNULL)
+    def refresh_attention():
+        nonlocal codex_name
+        if codex_connected and codex_connected.is_set():
+            if codex_name is None:
+                codex_name = dbus.service.BusName('io.github.difflabai.Stillwatch.Codex', bus=controller, do_not_queue=True)
         else:
-            subprocess.Popen(popup, stdout=subprocess.DEVNULL)
-    def sync_handled():
+            codex_name = None
         handled = {row[0] for row in db.execute('SELECT id FROM notifications WHERE attention_dismissed=1')}
         for ident in handled - handled_ids:
             row = db.execute('SELECT app,title,body FROM notifications WHERE id=?', (ident,)).fetchone()
@@ -137,17 +171,27 @@ def recorder():
                 attention_signals.Handled(__import__('json').dumps(dict(zip(('app','title','body'), row))))
         handled_ids.clear()
         handled_ids.update(handled)
-        active = {row[0] for row in db.execute("SELECT id FROM notifications WHERE decision='immediate' AND attention_dismissed=0")}
+        active = {row[0] for row in db.execute(f"SELECT id FROM notifications WHERE {ACTIVE}")}
         for ident in shown_ids - active:
             attention_signals.Withdraw(ident)
         shown_ids.intersection_update(active)
-        if (policy.get('enabled') or policy.get('present_attention')) and active - shown_ids:
+        if presenting and active - shown_ids:
             show_attention()
         classify_waiting()
+    def sync_handled():
+        try:
+            refresh_attention()
+        except (sqlite3.OperationalError, dbus.DBusException, OSError) as error:
+            # Raising out of a GLib timeout permanently removes the watch.
+            db.rollback()
+            print('Attention refresh will retry:', type(error).__name__, flush=True)
         return GLib.SOURCE_CONTINUE
     GLib.timeout_add_seconds(1, sync_handled)
     def gate_available(name, previous, current):
-        if current and (policy.get('enabled') or policy.get('present_attention')):
+        # Gate ownership can change on lock, extension reload or shell restart.
+        # The new owner has no copy of the previous owner's outstanding cards.
+        shown_ids.clear()
+        if current and presenting:
             show_attention()
     controller.add_signal_receiver(gate_available, signal_name='NameOwnerChanged', dbus_interface='org.freedesktop.DBus', bus_name='org.freedesktop.DBus', arg0='io.github.difflabai.Stillwatch.Gate')
     def classified(future, ident, started):
@@ -181,18 +225,20 @@ def recorder():
             show_attention()
         return GLib.SOURCE_REMOVE
     def archive(app, title, body):
-        record(db, app, title, body)
+        record(db, app, title, body, policy)
         classify_waiting()
 
     def classify_waiting():
         if not policy.get('enabled') or not mesh.can_classify(db):
             return
-        for ident, app, title, body in db.execute("SELECT id,app,title,body FROM notifications WHERE decision='unclassified' AND attention_dismissed=0 AND EXISTS (SELECT 1 FROM mesh_events WHERE notification=notifications.id) ORDER BY id LIMIT 64").fetchall():
+        for ident, app, title, body, received in db.execute("SELECT id,app,title,body,received FROM notifications WHERE decision IN ('unclassified','immediate_local') AND attention_dismissed=0 AND EXISTS (SELECT 1 FROM mesh_events WHERE notification=notifications.id) ORDER BY id LIMIT 64").fetchall():
             if ident in pending_ids:
                 continue
             fingerprint = issue_key(app, title, 'other', body)
-            if any(fnmatch.fnmatchcase(str(app).casefold(), pattern.casefold()) for pattern in policy.get('excluded_apps', [])):
+            if routing.excluded(app, policy):
                 mesh.publish_decision(db, ident, 'excluded', None, 'other', 'attention', fingerprint)
+                continue
+            if routing.route(db, ident, app, title, body, received, policy):
                 continue
             if len(pending) >= 32:
                 mesh.publish_decision(db, ident, 'busy', None, 'other', 'attention', fingerprint)
@@ -223,7 +269,9 @@ def recorder():
                 return
             if message.get_member() == 'Notify' and message.get_interface() == 'org.freedesktop.Notifications':
                 args = message.get_args_list()
-                archive(args[0], args[3], args[4])
+                # A browser or portal may identify itself only via desktop-entry.
+                hints = args[6] if len(args) > 6 and isinstance(args[6], dict) else {}
+                archive(args[0] or hints.get('desktop-entry') or 'Unknown app', args[3], args[4])
             elif message.get_member() == 'AddNotification' and message.get_interface() == 'org.gtk.Notifications':
                 app, notification_id, properties = message.get_args_list()
                 archive(app, properties.get('title', ''), properties.get('body', ''))
@@ -238,10 +286,15 @@ def recorder():
         "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.gtk.Notifications'",
     ], 0))
     print('Notification archive ready; seven-day retention, maximum 1000 entries.', flush=True)
-    if policy.get('enabled') or policy.get('present_attention'):
-        print('Jev attention filtering enabled; routine or undecided messages remain quiet.', flush=True)
-        if db.execute("SELECT 1 FROM notifications WHERE decision='immediate' AND attention_dismissed=0 LIMIT 1").fetchone():
-            show_attention()
+    if policy.get('codex_status'):
+        from . import codex_status
+        codex_connected = codex_status.start(policy)
+    if presenting:
+        # Only suppress native banners after the monitor is actually listening.
+        # D-Bus releases this name immediately on stop/crash or mode changes.
+        filtering = dbus.service.BusName('io.github.difflabai.Stillwatch.Filtering', bus=controller, do_not_queue=True)
+        print('Attention filtering enabled.', flush=True)
+        show_attention()
     def cleanup():
         prune(db)
         return GLib.SOURCE_CONTINUE
@@ -410,7 +463,7 @@ def viewer(smoke=False):
             current_group = None
             for ident, stamp, app, title, body, decision, category, dismissed, severity in rows:
                 important = decision.startswith('immediate')
-                pending_attention = decision in ('immediate', 'immediate_delayed') and not dismissed
+                pending_attention = decision in ('immediate', 'immediate_local', 'immediate_delayed') and not dismissed
                 group = 'Drop everything · Severe' if pending_attention and severity == 'severe' else ('Needs attention' if pending_attention else ('Earlier important items' if important else 'Other notifications'))
                 if group != current_group:
                     current_group = group
@@ -443,7 +496,7 @@ def viewer(smoke=False):
                 info.append(clock)
                 inner.append(info)
                 if important:
-                    names = {'downtime': 'Downtime', 'slack': 'Slack ping', 'agent': 'Agent needs you', 'meeting': 'Meeting', 'other': 'Important'}
+                    names = {'downtime': 'Downtime', 'slack': 'Chat ping', 'agent': 'Agent needs you', 'meeting': 'Meeting', 'other': 'Important'}
                     prefix = 'DROP EVERYTHING · ' if severity == 'severe' else ('NEEDS ATTENTION · ' if pending_attention else 'IMPORTANT · ')
                     tag = Gtk.Label(label=prefix + names.get(category, 'Important'), xalign=0)
                     tag.add_css_class('tag-' + ('severe' if severity == 'severe' else category))

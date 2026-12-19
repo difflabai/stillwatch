@@ -10,11 +10,20 @@ WINDOW = 300
 KINDS = {'event', 'decision', 'dismiss'}
 DECISIONS = {'quiet', 'immediate', 'immediate_delayed', 'immediate_repeat', 'unavailable', 'excluded', 'busy'}
 
+def app_name(app):
+    name = ' '.join(unicodedata.normalize('NFKC', app).casefold().split()).removesuffix('.desktop')
+    return {
+        'com.slack.slack': 'slack', 'org.gnome.nautilus': 'files',
+        'brave browser': 'brave', 'com.brave.browser': 'brave', 'brave-browser': 'brave',
+        'brave_brave': 'brave', 'google-chrome': 'google chrome', 'com.google.chrome': 'google chrome',
+        'chromium-browser': 'chromium', 'chromium_chromium': 'chromium', 'org.chromium.chromium': 'chromium',
+    }.get(name, name)
+
+
 def fingerprint(app, title, body):
     def normal(value):
         return ' '.join(unicodedata.normalize('NFKC', value).casefold().split())
-    app = normal(app).removesuffix('.desktop')
-    app = {'com.slack.slack': 'slack', 'org.gnome.nautilus': 'files', 'brave browser': 'brave', 'com.brave.browser': 'brave'}.get(app, app)
+    app = app_name(app)
     # Preserve numbers, URLs, names and bodies: separate events must stay separate.
     return hashlib.sha256('\0'.join((app, normal(title), normal(body))).encode()).hexdigest()
 
@@ -26,9 +35,11 @@ def initialize(db):
     db.execute('CREATE TABLE IF NOT EXISTS mesh_identity (id INTEGER PRIMARY KEY CHECK(id=1), device TEXT NOT NULL, label TEXT NOT NULL)')
     db.execute('INSERT OR IGNORE INTO mesh_identity VALUES (1,?,?)', (str(uuid.uuid4()), 'This device'))
     db.execute('CREATE TABLE IF NOT EXISTS mesh_events (event TEXT PRIMARY KEY, notification INTEGER NOT NULL, device TEXT NOT NULL, label TEXT NOT NULL)')
+    db.execute('CREATE INDEX IF NOT EXISTS mesh_notification_idx ON mesh_events(notification)')
     db.execute('CREATE TABLE IF NOT EXISTS mesh_operations (seq INTEGER PRIMARY KEY AUTOINCREMENT, operation TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL)')
     db.execute('CREATE TABLE IF NOT EXISTS mesh_tombstones (event TEXT PRIMARY KEY)')
     db.execute('CREATE TABLE IF NOT EXISTS mesh_peers (peer TEXT PRIMARY KEY, sent INTEGER NOT NULL DEFAULT 0, received INTEGER NOT NULL DEFAULT 0)')
+    db.execute('CREATE TABLE IF NOT EXISTS mesh_contacts (device TEXT PRIMARY KEY, last_sync REAL NOT NULL)')
     db.execute('CREATE TABLE IF NOT EXISTS mesh_authority (id INTEGER PRIMARY KEY CHECK(id=1), device TEXT NOT NULL)')
     # Old local history is not broadcast automatically when pairing.
     for ident, app, title, body in db.execute("SELECT id,app,title,body FROM notifications WHERE fingerprint='' ").fetchall():
@@ -56,12 +67,37 @@ def can_classify(db):
     owner = authority(db)
     return owner is None or owner == identity(db)[0]
 
+def keep_local(db, app, title, body, received):
+    """Archive a private notification without queuing it for a future peer or model."""
+    digest = fingerprint(app, title, body)
+    row = db.execute("SELECT id FROM notifications WHERE fingerprint=? AND decision='local' "
+                     "AND ABS(received-?) <= ? ORDER BY id LIMIT 1", (digest, received, WINDOW)).fetchone()
+    if row:
+        return row[0]
+    return db.execute("INSERT INTO notifications(received,app,title,body,fingerprint,decision) "
+                      "VALUES (?,?,?,?,?,'local')", (received, app, title, body, digest)).lastrowid
+
+
+def protect_unpaired_history(db):
+    """Upgrade an old local-only installation before enabling its first integration."""
+    if (authority(db) or db.execute('SELECT 1 FROM mesh_peers LIMIT 1').fetchone() or
+            db.execute('SELECT 1 FROM mesh_events WHERE device<>? LIMIT 1', (identity(db)[0],)).fetchone()):
+        return
+    # Older recorders queued even unpaired local-only captures. Preserve the
+    # inbox, but detach these rows from the pending outbox before first sync.
+    db.execute("UPDATE notifications SET decision='local' WHERE decision='unclassified'")
+    db.execute("DELETE FROM mesh_events WHERE notification IN (SELECT id FROM notifications WHERE decision='local')")
+    prune(db)
+
+
 def _event(db, payload):
     existing = db.execute('SELECT notification FROM mesh_events WHERE event=?', (payload['event'],)).fetchone()
     if existing:
         return existing[0], False
-    digest = fingerprint(payload['app'],payload['title'],payload['body'])
-    existing = db.execute('SELECT id FROM notifications WHERE fingerprint=? AND ABS(received-?) <= ? ORDER BY id LIMIT 1', (digest,payload['received'],WINDOW)).fetchone()
+    digest = payload.get('occurrence_key') or fingerprint(payload['app'],payload['title'],payload['body'])
+    existing = db.execute('SELECT id FROM notifications WHERE fingerprint=? AND ABS(received-?) <= ? '
+                          'AND EXISTS (SELECT 1 FROM mesh_events WHERE notification=notifications.id) '
+                          'ORDER BY id LIMIT 1', (digest,payload['received'],WINDOW)).fetchone()
     created = not existing
     if existing:
         ident = existing[0]
@@ -87,12 +123,17 @@ def _dismiss(db, events):
             db.execute('UPDATE notifications SET attention_dismissed=1 WHERE id=?',(row[0],))
             db.execute('INSERT OR IGNORE INTO mesh_tombstones SELECT event FROM mesh_events WHERE notification=?',(row[0],))
 
-def dismiss(db, ident):
+def dismiss(db, ident, *, explicit=True):
     events=[row[0] for row in db.execute('SELECT event FROM mesh_events WHERE notification=?',(ident,))]
     db.execute('UPDATE notifications SET attention_dismissed=1 WHERE id=?',(ident,))
     if events:
         _dismiss(db,events)
-        operation(db,'dismiss',{'events':events})
+        payload = {'events': events}
+        # A reminder-aware authority distinguishes a card action from a
+        # desktop banner going away. Older peers ignore this optional flag.
+        if explicit and db.execute("SELECT 1 FROM notifications WHERE id=? AND category='meeting'", (ident,)).fetchone():
+            payload['explicit_reminder'] = True
+        operation(db, 'dismiss', payload)
     db.commit()
 
 def publish_decision(db, ident, decision, probability, category, severity, issue_key, commit=True):
@@ -115,6 +156,10 @@ def validate(item):
     _uuid(item.get('operation'))
     payload=item['payload']
     if item['kind']=='event':
+        key = payload.get('occurrence_key')
+        if 'occurrence_key' in payload and (not isinstance(key, str) or len(key) != 64 or
+                any(char not in '0123456789abcdef' for char in key)):
+            raise ValueError('invalid_occurrence_key')
         _uuid(payload.get('event'));_uuid(payload.get('device'))
         for key,limit in [('app',200),('title',10000),('body',10000),('label',80)]:
             if not isinstance(payload.get(key),str) or len(payload[key])>limit:
@@ -135,6 +180,8 @@ def validate(item):
         if not isinstance(key,str) or len(key)!=64 or any(c not in '0123456789abcdef' for c in key):
             raise ValueError('invalid_issue_key')
     else:
+        if 'explicit_reminder' in payload and not isinstance(payload['explicit_reminder'], bool):
+            raise ValueError('invalid_reminder_acknowledgement')
         if not isinstance(payload.get('events'),list) or not 1<=len(payload['events'])<=10000:
             raise ValueError('invalid_dismissal')
         for event in payload['events']:_uuid(event)

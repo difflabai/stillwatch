@@ -1,6 +1,7 @@
 """Private, authenticated SSH pairing; no listener or third-party relay."""
 import json
 import re
+import sqlite3
 import subprocess
 import sys
 import time
@@ -10,6 +11,26 @@ from . import mesh
 
 PAIRING=CONFIG_DIR/'pairing.json'
 MAX_BYTES=2_000_000
+SYNC_STALE_SECONDS = 60
+
+
+def authority_age(db):
+    """Age of a successful exchange with the pinned authority, independent of other peers."""
+    row = db.execute('SELECT last_sync FROM mesh_contacts WHERE device=?', (mesh.authority(db),)).fetchone()
+    return max(0, time.time() - row[0]) if row else None
+
+
+def authority_recent():
+    from .history import DATABASE
+    try:
+        db = sqlite3.connect(DATABASE.as_uri() + '?mode=ro', uri=True)
+        try:
+            age = authority_age(db)
+            return age is not None and age <= SYNC_STALE_SECONDS
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return False
 
 def peers():
     value=json.loads(PAIRING.read_text()) if PAIRING.exists() else {'peers':[]}
@@ -83,6 +104,12 @@ def once(db, host, invoke=None, adopt_authority=False):
             mesh.set_authority(db, remote_authority)
         mesh.ingest(db,response.get('operations'))
         db.execute('UPDATE mesh_peers SET sent=?,received=? WHERE peer=?',(cursor,remote_cursor,host))
+        if remote_authority is not None and remote_authority == response.get('device'):
+            # A running SSH process is not proof of a completed exchange. Limit
+            # heartbeat writes on idle devices while still detecting disconnects.
+            db.execute('INSERT INTO mesh_contacts(device,last_sync) VALUES (?,?) '
+                       'ON CONFLICT(device) DO UPDATE SET last_sync=excluded.last_sync '
+                       'WHERE ABS(excluded.last_sync - last_sync) >= 10', (remote_authority, time.time()))
     return len(items)+len(response['operations'])
 
 def exchange():
@@ -110,7 +137,7 @@ def run():
                     if host in previous_errors:
                         print('Paired device reconnected.',flush=True)
                         previous_errors.pop(host)
-                except (OSError,ValueError,KeyError,RuntimeError,subprocess.SubprocessError) as error:
+                except (OSError,ValueError,KeyError,RuntimeError,sqlite3.OperationalError,subprocess.SubprocessError) as error:
                     db.rollback()
                     # No remote stderr, host details, credentials or notification text.
                     name=type(error).__name__
@@ -128,6 +155,11 @@ def status():
         print('Device label:',mesh.identity(db)[1])
         owner = mesh.authority(db)
         print('Authority:', 'this device' if owner == mesh.identity(db)[0] else ('paired server' if owner else 'not pinned'))
+        if owner and not mesh.can_classify(db):
+            age = authority_age(db)
+            print('Last successful server exchange:', 'unknown' if age is None else f'{int(age)}s ago')
+            if age is None or age > SYNC_STALE_SECONDS:
+                print('Check stillwatch-sync.service and SSH connectivity.')
         print('Paired devices:',len(peers()))
         print('Unique notifications:',db.execute('SELECT count(*) FROM notifications').fetchone()[0])
         print('Recorded deliveries:',db.execute('SELECT count(*) FROM mesh_events').fetchone()[0])

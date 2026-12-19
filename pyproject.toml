@@ -22,6 +22,9 @@ classifiers = [
 [project.scripts]
 stillwatch = "stillwatch.__main__:main"
 
+[project.optional-dependencies]
+codex = ["websockets>=15"]
+
 [project.urls]
 Repository = "https://github.com/difflabai/stillwatch"
 Issues = "https://github.com/difflabai/stillwatch/issues"
@@ -30,4 +33,4 @@ Issues = "https://github.com/difflabai/stillwatch/issues"
 where = ["src"]
 
 [tool.setuptools.package-data]
-stillwatch = ["resources/extension/*", "resources/*.svg"]
+stillwatch = ["resources/extension/*", "resources/*.svg", "resources/*.js"]
