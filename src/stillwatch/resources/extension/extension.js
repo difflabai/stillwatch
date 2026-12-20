@@ -8,12 +8,18 @@ import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
 import {Extension, InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
 
-const IFACE = `<node><interface name="io.github.difflabai.Stillwatch.Gate"><signal name="Dismissed"><arg type="t"/></signal><signal name="NativeDismissed"><arg type="s"/></signal></interface></node>`;
+const IFACE = `<node><interface name="io.github.difflabai.Stillwatch.Gate">
+    <signal name="Dismissed"><arg type="t"/></signal>
+    <signal name="OpenRequested"><arg type="t"/></signal>
+    <signal name="NativeDismissed"><arg type="s"/></signal>
+</interface></node>`;
 
 export default class AttentionGate extends Extension {
     enable() {
         this._queue = new Map();
         this._dismissed = new Set();
+        this._opening = null;
+        this._failed = new Set();
         this._retry = 0;
         this._dialog = new ModalDialog.ModalDialog({styleClass: 'attention-gate-modal', destroyOnClose: false, shouldFadeIn: false, shouldFadeOut: false});
         this._injections = new InjectionManager();
@@ -33,6 +39,8 @@ export default class AttentionGate extends Extension {
                 this._filtering = false;
                 this._queue.clear();
                 this._dismissed.clear();
+                this._finishOpen();
+                this._failed.clear();
                 this._render();
             });
         this._injections.overrideMethod(MessageTray.MessageTray.prototype, '_showNotification', original => function () {
@@ -70,8 +78,20 @@ export default class AttentionGate extends Extension {
                         this._clearNative(JSON.parse(payload));
                         return;
                     }
+                    if (signal === 'OpenFailed') {
+                        const [ident] = parameters.deep_unpack();
+                        if (this._opening?.id === ident) {
+                            this._finishOpen();
+                            this._failed.add(ident);
+                            this._render();
+                        }
+                        return;
+                    }
                     if (signal === 'Withdraw') {
                         const [ident] = parameters.deep_unpack();
+                        if (this._opening?.id === ident)
+                            this._finishOpen();
+                        this._failed.delete(ident);
                         // Withdrawal ends the dismiss/echo race. SQLite may
                         // reuse a row ID after history has been cleared.
                         this._dismissed.delete(ident);
@@ -89,6 +109,10 @@ export default class AttentionGate extends Extension {
                         return;
                     if (!['severe', 'attention'].includes(item.severity))
                         return;
+                    if (item.agent && (item.severity !== 'attention' ||
+                        !['tag', 'location', 'detail', 'shortcut'].every(k => typeof item.agent[k] === 'string') ||
+                        typeof item.agent.canOpen !== 'boolean'))
+                        delete item.agent;
                     this._queue.set(item.id, item);
                     this._render();
                 } catch (error) {
@@ -156,8 +180,32 @@ export default class AttentionGate extends Extension {
         }
     }
 
+    _finishOpen() {
+        if (this._opening)
+            GLib.source_remove(this._opening.timer);
+        this._opening = null;
+    }
+
+    _openConversation(id) {
+        if (this._opening || Main.sessionMode.isLocked || !this._queue.get(id)?.agent?.canOpen)
+            return;
+        // Release the keyboard grab before Go Mode focuses the terminal.
+        // A click is not a dismissal. Wait for verified focus or restore the card.
+        this._dialog.close();
+        const timer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 6, () => {
+            this._opening = null;
+            this._failed.add(id);
+            this._render();
+            return GLib.SOURCE_REMOVE;
+        });
+        this._opening = {id, timer};
+        this._export.emit_signal('OpenRequested', new GLib.Variant('(t)', [id]));
+    }
+
     _render() {
         const item = [...this._queue.values()].sort((a, b) => Number(b.severity === 'severe') - Number(a.severity === 'severe'))[0];
+        if (this._opening && item?.severity !== 'severe')
+            return;
         if (!item) {
             this._dialog.close();
             if (this._retry) {
@@ -173,6 +221,11 @@ export default class AttentionGate extends Extension {
             return;
         }
         const severe = item.severity === 'severe';
+        const agent = item.agent;
+        if (agent)
+            this._dialog.dialogLayout.add_style_class_name('attention-gate-agent');
+        else
+            this._dialog.dialogLayout.remove_style_class_name('attention-gate-agent');
         if (severe)
             this._dialog.dialogLayout.add_style_class_name('attention-gate-severe');
         else
@@ -180,30 +233,52 @@ export default class AttentionGate extends Extension {
         this._dialog.contentLayout.destroy_all_children();
         const card = this._dialog.contentLayout;
         const header = new St.BoxLayout({style_class: 'attention-gate-header'});
-        header.add_child(new St.Icon({icon_name: 'dialog-warning-symbolic', icon_size: 24}));
-        header.add_child(this._label(severe ? 'DROP EVERYTHING · SEVERE' : 'NEEDS YOUR ATTENTION', 'attention-gate-tag'));
+        header.add_child(new St.Icon({icon_name: agent ? 'chat-message-new-symbolic' : 'dialog-warning-symbolic', icon_size: agent ? 18 : 24}));
+        header.add_child(this._label(agent ? agent.tag.slice(0, 100) :
+            (severe ? 'DROP EVERYTHING · SEVERE' : 'NEEDS YOUR ATTENTION'), 'attention-gate-tag'));
         card.add_child(header);
-        card.add_child(this._label(item.app.slice(0, 200), 'attention-gate-source'));
+        if (!agent)
+            card.add_child(this._label(item.app.slice(0, 200), 'attention-gate-source'));
         card.add_child(this._label(item.title.slice(0, 180), 'attention-gate-title'));
-        const body = item.body.split('\n').slice(0, 6).join('\n').slice(0, 650);
+        const body = (agent?.detail ?? item.body).split('\n').slice(0, 6).join('\n').slice(0, 650);
         card.add_child(this._label(body, 'attention-gate-body'));
-        card.add_child(this._label(this._queue.size > 1 ? `${this._queue.size} items need attention · stays until dismissed` : 'Stays until you dismiss it', 'attention-gate-footnote'));
+        if (agent) {
+            const where = new St.BoxLayout({style_class: 'attention-gate-place'});
+            where.add_child(new St.Icon({icon_name: 'computer-symbolic', icon_size: 16}));
+            where.add_child(this._label(agent.location.slice(0, 220), 'attention-gate-source'));
+            card.add_child(where);
+            if (this._failed.has(item.id))
+                card.add_child(this._label('Couldn’t open the conversation. The alert is still here.', 'attention-gate-tag'));
+            if (agent.shortcut && (!agent.canOpen || this._failed.has(item.id)))
+                card.add_child(this._label('Press Esc to dismiss. ' + agent.shortcut.slice(0, 240), 'attention-gate-body'));
+        }
+        const count = this._queue.size > 1 ? `${this._queue.size} items need attention · ` : '';
+        const hint = agent ? 'Dismiss closes the alert without sending a reply.' : 'Stays until you dismiss it';
+        card.add_child(this._label(count + hint, 'attention-gate-footnote'));
         this._dialog.clearButtons();
-        const dismiss = this._dialog.addButton({label: 'Dismiss', default: true, key: Clutter.KEY_Escape, action: () => {
+        const dismiss = this._dialog.addButton({label: 'Dismiss', default: !agent?.canOpen, key: Clutter.KEY_Escape, action: () => {
             this._dismissed.add(item.id);
+            this._failed.delete(item.id);
             this._queue.delete(item.id);
             this._export.emit_signal('Dismissed', new GLib.Variant('(t)', [item.id]));
             this._render();
         }});
         dismiss.add_style_class_name('attention-gate-dismiss');
-        this._dialog.setInitialKeyFocus(dismiss);
+        let focus = dismiss;
+        if (agent?.canOpen) {
+            focus = this._dialog.addButton({label: 'Open conversation', default: true,
+                action: () => this._openConversation(item.id)});
+            focus.add_style_class_name('attention-gate-open');
+        }
+        this._dialog.setInitialKeyFocus(focus);
         if (this._dialog.open())
-            dismiss.grab_key_focus();
+            focus.grab_key_focus();
         else
             this._retryOpen();
     }
 
     disable() {
+        this._finishOpen();
         if (this._watch)
             Gio.bus_unwatch_name(this._watch);
         this._filtering = false;

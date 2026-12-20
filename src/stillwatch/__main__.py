@@ -33,6 +33,8 @@ def main():
     ping.add_argument('client', choices=tuple(SOURCES))
     ping.add_argument('reason', nargs='?', choices=tuple(KINDS), default='question')
     ping.add_argument('--session', help='Optional local deduplication label for a separate session')
+    ping.add_argument('--action', default='', help='Short next step visible on paired devices (96 characters). No prompts, commands or secrets.')
+    ping.add_argument('--task', default='', help='Optional non-sensitive conversation label visible on paired devices (64 characters)')
     resolve = commands.add_parser('resolve', help='Close an explicit ping made on this device')
     resolve.add_argument('receipt', help='Receipt printed by stillwatch ping')
     view = commands.add_parser('view', help='Open notification history')

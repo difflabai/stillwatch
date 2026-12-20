@@ -31,9 +31,11 @@ const context = {
     ModalDialog: {ModalDialog: class {
         dialogLayout = {add_style_class_name() {}, remove_style_class_name() {}};
         contentLayout = {destroy_all_children() {}, add_child() {}};
-        close() {} destroy() {} clearButtons() {} setInitialKeyFocus() {}
+        close() {} destroy() {} clearButtons() { this.buttons = []; } setInitialKeyFocus() {}
         addButton(options) {
-            this.dismiss = options.action;
+            this.buttons.push(options);
+            if (options.label === 'Dismiss')
+                this.dismiss = options.action;
             return {add_style_class_name() {}, grab_key_focus() { focuses++; }};
         }
         open() { return ++opens > 1; }
@@ -112,11 +114,45 @@ assert.equal(gate._queue.size, 0, 'Dismissals suppress an in-flight echo');
 send('Withdraw', 7);
 send('Show', ask);
 assert.equal(gate._queue.size, 1, 'A reused ID can alert after withdrawal');
+send('Withdraw', 7);
+const agent = {tag: 'Codex · Manual step', detail: 'Open “Set up a device” for details.',
+    location: 'alex@studio · pane 7.0', shortcut: 'Search in Go Mode.', canOpen: true};
+const card = {id: 8, app: 'Codex', title: 'Connect the test device', body: '', severity: 'attention', agent};
+send('Show', JSON.stringify(card));
+assert.deepEqual(gate._dialog.buttons.map(b => b.label), ['Dismiss', 'Open conversation']);
+assert.equal(gate._dialog.buttons[1].default, true);
+Main.sessionMode.isLocked = true;
+gate._dialog.buttons[1].action();
+assert.equal(emitted.length, 2, 'Locking prevents navigation');
+Main.sessionMode.isLocked = false;
+gate._dialog.buttons[1].action();
+assert.deepEqual(emitted.at(-1), {name: 'OpenRequested', payload: 8});
+assert.equal(gate._queue.size, 1, 'Requesting focus does not dismiss a card');
+send('OpenFailed', 8);
+assert.ok(gate._failed.has(8));
+assert.equal(gate._queue.size, 1, 'Failed navigation keeps the card');
+gate._dialog.buttons[1].action();
+retry();
+assert.equal(gate._opening, null, 'A lost reply restores the alert');
+assert.equal(gate._queue.size, 1);
+gate._dialog.buttons[1].action();
+send('Withdraw', 8);
+assert.equal(gate._opening, null);
+assert.equal(gate._queue.size, 0);
+assert.equal(gate._failed.size, 0);
+send('Show', JSON.stringify({...card, agent: {...agent, canOpen: false}}));
+assert.deepEqual(gate._dialog.buttons.map(b => b.label), ['Dismiss']);
+send('Show', JSON.stringify({...card, id: 9, severity: 'severe'}));
+assert.deepEqual(gate._dialog.buttons.map(b => b.label), ['Dismiss'], 'Severe cards have no navigation');
+assert.equal(gate._queue.size, 2);
+gate._dialog.dismiss();
+assert.deepEqual(emitted.at(-1), {name: 'Dismissed', payload: 9}, 'The severe item wins');
+const signalCount = emitted.length;
 stopFiltering();
 assert.equal(gate._queue.size, 0);
 Main.messageTray._showNotification();
 assert.equal(banners, 2, 'Native banners resume if the recorder goes down');
 gate.disable();
 notification().destroy(2);
-assert.equal(emitted.length, 2, 'Disabling restores the original native behavior');
-console.log('Banner filtering, native dismissal and modal recovery checks passed.');
+assert.equal(emitted.length, signalCount, 'Disabling restores the original native behavior');
+console.log('Banner filtering, native dismissal, agent navigation and modal recovery checks passed.');

@@ -22,3 +22,33 @@
 .attention-gate-dismiss:hover { background-color: #ba922c; }
 .attention-gate-severe .attention-gate-dismiss { background-color: #cf4254; }
 .attention-gate-severe .attention-gate-dismiss:hover { background-color: #ea5365; }
+
+/* Agent cards identify the task first, with a distinct local destination. */
+.attention-gate-agent .attention-gate-modal {
+    width: 504px;
+    background-color: #242220;
+    border: 2px solid #dca84b;
+    border-radius: 18px;
+    padding: 24px;
+    spacing: 18px;
+}
+.attention-gate-agent .modal-dialog-content-box { spacing: 12px; padding: 0; }
+.attention-gate-agent .attention-gate-header { spacing: 8px; }
+.attention-gate-agent .attention-gate-tag { font-size: 13px; color: #ffd886; }
+.attention-gate-agent .attention-gate-title { font-size: 21px; color: #fffaf3; }
+.attention-gate-agent .attention-gate-body { font-size: 15px; color: #ede9e2; }
+.attention-gate-place { spacing: 8px; color: #dfdbd4; padding: 10px 12px; background-color: #343230; border-radius: 8px; }
+.attention-gate-agent .attention-gate-source { color: #f1ede6; font-size: 13px; }
+.attention-gate-agent .attention-gate-footnote { color: #c9c5bf; font-size: 12px; }
+.attention-gate-agent .modal-dialog-button-box { padding: 0; }
+.attention-gate-agent .attention-gate-dismiss,
+.attention-gate-agent .attention-gate-open {
+    border-radius: 10px;
+    font-weight: bold;
+    font-size: 14px;
+    padding: 12px 16px;
+}
+.attention-gate-agent .attention-gate-dismiss { background-color: #403d39; color: #fbf8f3; }
+.attention-gate-agent .attention-gate-dismiss:hover { background-color: #54504a; }
+.attention-gate-agent .attention-gate-open { background-color: #f8c65d; color: #251c0a; }
+.attention-gate-agent .attention-gate-open:hover { background-color: #ffd987; }

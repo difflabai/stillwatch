@@ -3,6 +3,7 @@
 import datetime as dt
 from concurrent.futures import ThreadPoolExecutor
 import html
+import json
 import os
 from pathlib import Path
 import re
@@ -13,7 +14,7 @@ import time
 
 os.umask(0o077)
 from .paths import STATE_DIR
-from . import mesh, routing
+from . import agent_cards, mesh, routing
 STATE = STATE_DIR
 STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
 DATABASE = STATE / 'history.sqlite3'
@@ -83,13 +84,19 @@ def active_cards(db, *, newest=False):
         cards.append((ident, app, title, body, severity))
     return cards
 
-def search(db, query='', details=False):
+def search(db, query='', details=False, *, include=()):
     # Literal substring matching: user-entered % and _ are not wildcards.
     query = query.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
     term = '%' + query + '%'
     columns = 'id,received,app,title,body,decision,category,attention_dismissed,severity' if details else 'received,app,title,body'
     pending = "decision IN ('immediate','immediate_local','immediate_delayed') AND attention_dismissed=0"
-    return db.execute(f"SELECT {columns} FROM notifications WHERE (received >= ? OR ({pending})) AND (app LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\') ORDER BY CASE WHEN {pending} AND severity='severe' THEN 0 WHEN {pending} THEN 1 WHEN decision LIKE 'immediate%' THEN 2 ELSE 3 END,id DESC LIMIT ?", (time.time() - RETENTION, term, term, term, MAX_ROWS)).fetchall()
+    extra = ' OR id IN (' + ','.join('?' for _ in include) + ')' if include else ''
+    return db.execute(
+        f"SELECT {columns} FROM notifications WHERE (received >= ? OR ({pending})) "
+        f"AND (app LIKE ? ESCAPE '\\' OR title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\'{extra}) "
+        f"ORDER BY CASE WHEN {pending} AND severity='severe' THEN 0 WHEN {pending} THEN 1 "
+        "WHEN decision LIKE 'immediate%' THEN 2 ELSE 3 END,id DESC LIMIT ?",
+        (time.time() - RETENTION, term, term, term, *include, MAX_ROWS)).fetchall()
 
 def recorder():
     import dbus
@@ -125,17 +132,44 @@ def recorder():
         @dbus.service.signal('io.github.difflabai.Stillwatch.Attention', signature='t')
         def Withdraw(self, ident):
             pass
+        @dbus.service.signal('io.github.difflabai.Stillwatch.Attention', signature='t')
+        def OpenFailed(self, ident):
+            pass
         @dbus.service.signal('io.github.difflabai.Stillwatch.Attention', signature='s')
         def Handled(self, payload):
             pass
     attention_signals = AttentionSignals(controller_name, '/io/github/difflabai/Stillwatch/Attention')
-    shown_ids = set()
+    shown = {}
+    opening = set()
     codex_connected = None
     codex_name = None
     handled_ids = {row[0] for row in db.execute('SELECT id FROM notifications WHERE attention_dismissed=1')}
     def dismissed(ident):
         mesh.dismiss(db, int(ident))
     controller.add_signal_receiver(dismissed, signal_name='Dismissed', dbus_interface='io.github.difflabai.Stillwatch.Gate', bus_name='io.github.difflabai.Stillwatch.Gate')
+    def open_requested(ident):
+        ident = int(ident)
+        if ident in opening or ident not in shown:
+            return
+        request = agent_cards.read(db, ident)
+        def still_active():
+            return db.execute(f'SELECT 1 FROM notifications WHERE id=? AND {ACTIVE}', (ident,)).fetchone()
+        if not request or not still_active():
+            attention_signals.OpenFailed(ident)
+            return
+        opening.add(ident)
+        def finished(ok):
+            opening.discard(ident)
+            if ok and still_active() and request == agent_cards.read(db, ident):
+                mesh.dismiss(db, ident)
+                refresh_attention()
+            else:
+                attention_signals.OpenFailed(ident)
+        destinations.visit(request, finished)
+    controller.add_signal_receiver(open_requested, signal_name='OpenRequested',
+                                   dbus_interface='io.github.difflabai.Stillwatch.Gate',
+                                   bus_name='io.github.difflabai.Stillwatch.Gate',
+                                   path='/io/github/difflabai/Stillwatch/Gate')
     def native_dismissed(payload):
         try:
             data = __import__('json').loads(payload)
@@ -159,10 +193,15 @@ def recorder():
         if not rows:
             return
         if controller.name_has_owner('io.github.difflabai.Stillwatch.Gate'):
+            requests = {row[0]: agent_cards.read(db, row[0]) for row in rows}
+            destinations.update(requests.values())
             for ident, app, title, body, severity in rows:
-                if ident not in shown_ids:
-                    attention_signals.Show(__import__('json').dumps({'id': ident, 'app': app, 'title': title, 'body': body, 'severity': severity}))
-                    shown_ids.add(ident)
+                item = dict(id=ident, app=app, title=title, body=body, severity=severity)
+                if requests[ident]:
+                    item.update(destinations.card(requests[ident]))
+                if shown.get(ident) != item:
+                    attention_signals.Show(json.dumps(item))
+                    shown[ident] = item
         elif (not controller.name_has_owner('io.github.difflabai.Stillwatch.Attention')
               and (fallback is None or fallback.poll() is not None)
               and time.monotonic() >= retry_at
@@ -171,6 +210,7 @@ def recorder():
             # without spawning a process for every notification in a burst.
             retry_at = time.monotonic() + 5
             fallback = subprocess.Popen(popup, stdout=subprocess.DEVNULL)
+    destinations = agent_cards.Destinations(show_attention)
     def refresh_attention():
         nonlocal codex_name
         if codex_connected and codex_connected.is_set():
@@ -186,10 +226,12 @@ def recorder():
         handled_ids.clear()
         handled_ids.update(handled)
         active = {row[0] for row in db.execute(f"SELECT id FROM notifications WHERE {ACTIVE}")}
-        for ident in shown_ids - active:
+        for ident in shown.keys() - active:
             attention_signals.Withdraw(ident)
-        shown_ids.intersection_update(active)
-        if presenting and active - shown_ids:
+            del shown[ident]
+        if not active:
+            destinations.update(())
+        if presenting and (active - shown.keys() or destinations.refs):
             show_attention()
         classify_waiting()
     def sync_handled():
@@ -204,7 +246,7 @@ def recorder():
     def gate_available(name, previous, current):
         # Gate ownership can change on lock, extension reload or shell restart.
         # The new owner has no copy of the previous owner's outstanding cards.
-        shown_ids.clear()
+        shown.clear()
         if current and presenting:
             show_attention()
     controller.add_signal_receiver(gate_available, signal_name='NameOwnerChanged', dbus_interface='org.freedesktop.DBus', bus_name='org.freedesktop.DBus', arg0='io.github.difflabai.Stillwatch.Gate')
@@ -330,6 +372,7 @@ def viewer(smoke=False):
             self.db = connect()
             self.page = 0
             self.snapshot = None
+            self.destinations = agent_cards.Destinations(self.render)
 
         def do_activate(self):
             if self.window:
@@ -372,7 +415,7 @@ def viewer(smoke=False):
             toolbar.add_top_bar(header)
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_start=18, margin_end=18, margin_top=12, margin_bottom=12)
             toolbar.set_content(box)
-            self.entry = Gtk.SearchEntry(placeholder_text='Search messages, apps, or keywords…', hexpand=True)
+            self.entry = Gtk.SearchEntry(placeholder_text='Search messages, tasks, or apps…', hexpand=True)
             self.entry.connect('search-changed', self.search_changed)
             box.append(self.entry)
             scroller = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
@@ -415,6 +458,8 @@ def viewer(smoke=False):
                 if version != self.version:
                     self.version = version
                     self.render()
+                else:
+                    self.destinations.update(self.requests.values())
                 return GLib.SOURCE_CONTINUE
             GLib.timeout_add_seconds(2, sync_history)
             self.window.present()
@@ -447,15 +492,25 @@ def viewer(smoke=False):
 
         def render(self):
             prune(self.db)
-            matches = search(self.db, self.entry.get_text().strip(), details=True)
+            query = self.entry.get_text().strip()
+            # A live title can identify a dismissed request on a different page.
+            # Search it locally, keeping the original notification unchanged.
+            requests = agent_cards.read_requests(self.db) if query else {}
+            include = self.destinations.matching(requests, query)
+            matches = search(self.db, query, details=True, include=include)
             self.page = min(self.page, max(0, (len(matches) - 1) // PAGE_SIZE))
             start = self.page * PAGE_SIZE
             rows = matches[start:start + PAGE_SIZE]
             labels_by_id = {row[0]: mesh.sources(self.db, row[0]) for row in rows}
+            if not query:
+                requests = {row[0]: agent_cards.read(self.db, row[0]) for row in rows if row[6] == 'agent'}
+            self.requests = requests
+            self.destinations.update(requests.values())
+            cards = {row[0]: self.destinations.card(req) for row in rows if (req := requests.get(row[0]))}
             today = dt.date.today()
             # Sync cursors and other metadata also change SQLite's data_version.
             # Only rebuild GTK cards when the visible notifications change.
-            snapshot = (rows, labels_by_id, len(matches), self.page, today)
+            snapshot = (rows, labels_by_id, cards, len(matches), self.page, today)
             if snapshot == self.snapshot:
                 return
             self.snapshot = snapshot
@@ -501,6 +556,13 @@ def viewer(smoke=False):
                 info = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
                 labels = labels_by_id[ident]
                 source_text = app + (' · ' + ' / '.join(labels) if labels else '')
+                agent = cards.get(ident)
+                if agent:
+                    source_text, title = agent['app'], agent['title']
+                    info_agent = agent['agent']
+                    body = info_agent['detail']
+                    if info_agent['shortcut'] and not info_agent['canOpen']:
+                        body += '\n' + info_agent['shortcut']
                 app_label = Gtk.Label(label=source_text, xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END)
                 app_label.set_tooltip_text(source_text)
                 app_label.add_css_class('accent')
@@ -509,7 +571,7 @@ def viewer(smoke=False):
                 clock.add_css_class('dim-label')
                 info.append(clock)
                 inner.append(info)
-                if important:
+                if important and not agent:
                     names = {'downtime': 'Downtime', 'slack': 'Chat ping', 'agent': 'Agent needs you', 'meeting': 'Meeting', 'other': 'Important'}
                     prefix = 'DROP EVERYTHING · ' if severity == 'severe' else ('NEEDS ATTENTION · ' if pending_attention else 'IMPORTANT · ')
                     tag = Gtk.Label(label=prefix + names.get(category, 'Important'), xalign=0)
@@ -534,13 +596,22 @@ def viewer(smoke=False):
                 if body:
                     text = Gtk.Label(label=body, xalign=0, wrap=True, selectable=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
                     inner.append(text)
+                controls = Gtk.Box(spacing=10, halign=Gtk.Align.START)
+                if agent and agent['agent']['canOpen']:
+                    def opened(item=ident, request=requests[ident], pending=pending_attention):
+                        if pending and request == agent_cards.read(self.db, item):
+                            mesh.dismiss(self.db, item)
+                            self.render()
+                    controls.append(self.destinations.gtk_button(requests[ident], text, opened))
                 if pending_attention:
                     dismiss_button = Gtk.Button(label='Mark handled', halign=Gtk.Align.START)
                     def handled(_, item=ident):
                         mesh.dismiss(self.db, item)
                         self.render()
                     dismiss_button.connect('clicked', handled)
-                    inner.append(dismiss_button)
+                    controls.append(dismiss_button)
+                if controls.get_first_child():
+                    inner.append(controls)
                 self.list.append(card)
             count = (f'{start + 1}–{start + len(rows)} of {len(matches)} notifications'
                      if len(matches) > PAGE_SIZE else f'{len(matches)} notifications')

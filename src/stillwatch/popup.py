@@ -10,7 +10,7 @@ gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
 from gi.repository import Adw, Gio, GLib, Gtk, Gdk, Gsk, Pango
 from .history import ACTIVE, active_cards, connect
-from . import mesh
+from . import agent_cards, mesh
 
 SEVERE_DEMO = '--demo-severe' in sys.argv
 DEMO = '--demo' in sys.argv or SEVERE_DEMO
@@ -23,6 +23,8 @@ class Attention(Adw.Application):
         self.window = None
         self.db = connect()
         self.current = []
+        self.destinations = agent_cards.Destinations(self.render)
+        self.requests = {}
         self.transferring = False
         if not DEMO:
             def gate_available(connection, sender, path, interface, signal, parameters, _data=None):
@@ -49,6 +51,9 @@ class Attention(Adw.Application):
                 .attention-body { color: #eadfe1; font-size: 14px; }
                 .attention-dismiss { background: #9d7819; color: white; padding: 10px 24px; font-weight: bold; }
                 .severe .attention-dismiss { background: #cf4254; }
+                .agent .attention-dismiss { background: #403d39; color: #fbf8f3; }
+                .agent .suggested-action { background: #f8c65d; color: #251c0a; font-weight: bold; }
+                .agent .attention-place { background: #36332e; color: #f1ede6; padding: 10px; border-radius: 8px; }
             ''')
             Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
             self.toolbar = Adw.ToolbarView()
@@ -68,6 +73,8 @@ class Attention(Adw.Application):
                         self.render()
                         if not self.current:
                             self.quit()
+                    else:
+                        self.destinations.update(self.requests.values())
                     return GLib.SOURCE_CONTINUE
                 GLib.timeout_add_seconds(1, sync)
         self.render()
@@ -97,32 +104,53 @@ class Attention(Adw.Application):
                 rows = [(-1, 'Coding Agent · Example', 'The agent needs your sudo approval', 'The agent is waiting for you to run a sudo command before it can continue.\n\nThis is a demonstration; no command needs to be run.', 'attention')]
         else:
             rows = active_cards(self.db, newest=True)
+            self.requests = {row[0]: agent_cards.read(self.db, row[0]) for row in rows}
+            self.destinations.update(self.requests.values())
         self.current = [row[0] for row in rows]
         for ident, app, title, body, severity in rows:
+            request = self.requests.get(ident)
+            agent = None
+            if request:
+                item = self.destinations.card(request)
+                agent, title = item['agent'], item['title']
+                body = agent['detail']
+                if agent['shortcut'] and not agent['canOpen']:
+                    body += '\n' + agent['shortcut']
             card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
             card.add_css_class('attention-content')
+            if agent:
+                card.add_css_class('agent')
             if severity == 'severe':
                 card.add_css_class('severe')
             inside = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_start=22, margin_end=22, margin_top=20, margin_bottom=20)
             card.append(inside)
             tag = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            tag.append(Gtk.Image(icon_name='dialog-warning-symbolic', pixel_size=22))
+            tag.append(Gtk.Image(icon_name='chat-message-new-symbolic' if agent else 'dialog-warning-symbolic', pixel_size=22))
             text = 'DROP EVERYTHING · SEVERE' if severity == 'severe' else 'NEEDS YOUR ATTENTION'
+            if agent:
+                text = agent['tag']
             label = Gtk.Label(label=('EXAMPLE · ' if DEMO else '') + text, xalign=0)
             label.add_css_class('attention-tag')
             tag.append(label)
             inside.append(tag)
-            source = Gtk.Label(label=app, xalign=0, ellipsize=Pango.EllipsizeMode.END)
-            source.add_css_class('dim-label')
-            inside.append(source)
-            heading = Gtk.Label(label=title, xalign=0, wrap=True, selectable=True)
+            if not agent:
+                source = Gtk.Label(label=app, xalign=0, ellipsize=Pango.EllipsizeMode.END)
+                source.add_css_class('dim-label')
+                inside.append(source)
+            heading = Gtk.Label(label=title, xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, selectable=True)
             heading.add_css_class('attention-title')
             inside.append(heading)
             content = Gtk.Label(label=body, xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, selectable=True)
             content.add_css_class('attention-body')
             inside.append(content)
+            if agent:
+                location = Gtk.Label(label=agent['location'], xalign=0, wrap=True,
+                                     wrap_mode=Pango.WrapMode.WORD_CHAR, selectable=True)
+                location.add_css_class('attention-place')
+                inside.append(location)
             bottom = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
-            stays = Gtk.Label(label='Stays here until you dismiss it', xalign=0, hexpand=True, wrap=True)
+            hint = 'Dismiss closes the alert without sending a reply.' if agent else 'Stays here until you dismiss it'
+            stays = Gtk.Label(label=hint, xalign=0, hexpand=True, wrap=True)
             stays.add_css_class('dim-label')
             stays.add_css_class('caption')
             bottom.append(stays)
@@ -135,11 +163,18 @@ class Attention(Adw.Application):
             dismiss.add_css_class('attention-dismiss')
             dismiss.connect('clicked', lambda _, item=ident: self.dismiss(item))
             bottom.append(dismiss)
+            primary = dismiss
+            if agent and agent['canOpen']:
+                def opened(row_id=ident, original=request):
+                    if original == agent_cards.read(self.db, row_id) and row_id in self.current:
+                        self.dismiss(row_id)
+                primary = self.destinations.gtk_button(request, content, opened)
+                bottom.append(primary)
             inside.append(bottom)
             self.list.append(card)
             if ident == self.current[0]:
-                self.window.set_default_widget(dismiss)
-                dismiss.grab_focus()
+                self.window.set_default_widget(primary)
+                primary.grab_focus()
 
     def dismiss(self, ident):
         if DEMO:

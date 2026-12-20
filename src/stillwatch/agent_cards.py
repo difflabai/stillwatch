@@ -1,0 +1,182 @@
+"""Turn known synthetic requests into directions for a person at this desktop."""
+from dataclasses import dataclass
+import re
+import time
+
+from . import go_mode
+from .agents import KINDS, SOURCES, STEPS, digest, public_label
+
+
+REASONS = {'approval': 'Approval request', 'question': 'Question', 'decision': 'Decision',
+           'sign-in': 'Sign in', 'manual': 'Manual step', 'test': 'Delivery test'}
+HEADINGS = {'approval': 'Review a request', 'question': 'Answer a question',
+            'decision': 'Choose an option', 'sign-in': 'Sign in to continue',
+            'manual': 'Check the next step', 'test': KINDS['test']}
+
+
+@dataclass(frozen=True)
+class Request:
+    ref: str
+    app: str
+    kind: str
+    device: str
+    project: str
+    pane: str
+    task: str
+    action: str
+
+    def card(self, target=None):
+        """The normal fields also work in a shell loaded before this update."""
+        task = self.task
+        detail = STEPS[self.kind]
+        place = [self.device, self.project, self.pane]
+        shortcut = ''
+        if target:
+            # The task name is local presentation data, never shared history.
+            task = target['task']
+            place = [target['destination'], 'pane ' + target['position'], self.project]
+            shortcut = f'In Go Mode, press Ctrl+Shift+Space, search for “{task}” and press Enter.'
+        location = '  ·  '.join(part for part in place if part)
+        title = self.action or task or HEADINGS[self.kind]
+        if self.action:
+            detail = f'Open “{task}” for details.' if task else f'Reply in {self.app} when you’re ready.'
+        if not target and self.kind != 'test' and (not self.action or not task):
+            where = f'Open {self.app}' + (f' on {self.device}' if self.device != 'This device' else '')
+            if self.pane:
+                where += f' in tmux pane {self.pane.split()[-1]}'
+            elif self.project:
+                where += f' in the “{self.project}” project'
+            detail = where + '. ' + detail
+        tag = self.app + '  ·  ' + REASONS[self.kind]
+        # Older GNOME sessions have a blocking Dismiss-only dialog. Tell
+        # the user how to release it before using the task picker.
+        body = detail
+        if shortcut:
+            body = ('' if self.action else detail + '\n') + 'Press Esc to dismiss. ' + shortcut
+        return dict(app=tag + '  ·  ' + location, title=title, body=body,
+                    agent=dict(tag=tag, location=location, detail=detail, shortcut=shortcut,
+                               canOpen=bool(target and target.get('id'))))
+
+
+def read(db, ident):
+    return read_requests(db, ident).get(ident)
+
+
+def read_requests(db, ident=None):
+    # Only tagged captures qualify. Neither desktop text nor a project name
+    # can identify a target or grant the right to navigate.
+    where = ' AND n.id=?' if ident is not None else ''
+    rows = db.execute(
+        'SELECT n.id,e.event,e.label,n.app,n.title,n.body FROM notifications n '
+        'JOIN mesh_events e ON e.notification=n.id JOIN agent_requests r ON r.event=e.event '
+        f"WHERE n.category='agent' AND n.severity='attention'{where} "
+        'GROUP BY n.id HAVING count(*)=1', (ident,) if where else ())
+    return {key: request for key, *row in rows if (request := _parse(*row))}
+
+
+def _parse(event, device, app, title, body):
+    if app not in SOURCES.values() or title not in KINDS.values():
+        return None
+    kind = next(k for k, v in KINDS.items() if v == title)
+    lines = body.split('\n')
+    locator = lines[0].removeprefix(device + ' · ').split(' · ')
+    if not lines[0].startswith(device + ' · ') or not re.fullmatch('request [a-f0-9]{8}', locator[-1]):
+        return None
+    pane = project = task = action = ''
+    for part in locator[:-1]:
+        if re.fullmatch(r'tmux %[0-9]{1,9}', part):
+            pane = part
+        elif re.fullmatch(r'[\w][\w .-]{0,55}', part):
+            project = part
+    for line in lines[1:]:
+        if line.startswith('Next: '):
+            action = public_label(line[6:])
+        elif line.startswith('Task: '):
+            task = public_label(line[6:], 64)
+    ref = digest(event)[:32] if app == 'Codex' and kind != 'test' else ''
+    return Request(ref, app, kind, ' '.join(device.split()), project, pane, task, action)
+
+
+class Destinations:
+    """Batch lookups for the current page or a search of retained requests."""
+
+    def __init__(self, changed):
+        self.changed = changed
+        self.refs = set()
+        self.targets = {}
+        self.busy = False
+        self.next_check = 0
+        self.fast_until = 0
+
+    def update(self, requests):
+        refs = {request.ref for request in requests if request and request.ref}
+        if refs != self.refs:
+            self.refs = refs
+            self.targets = {k: v for k, v in self.targets.items() if k in refs}
+            self.next_check = 0
+            self.fast_until = time.monotonic() + 8
+        if not refs or self.busy or time.monotonic() < self.next_check:
+            return
+        self.busy = True
+
+        def receive(values):
+            self.busy = False
+            if refs != self.refs:
+                self.next_check = 0
+                return
+            # A paired event can arrive just before Go Mode's peer scan.
+            now = time.monotonic()
+            self.next_check = now + (0.5 if now < self.fast_until and refs - values.keys() else 3)
+            # A desktop focus change alone mustn't rebuild a modal or move
+            # keyboard focus. Only the click path needs to check 'here'.
+            for target in values.values():
+                target.pop('here', None)
+            if values != self.targets:
+                self.targets = values
+                self.changed()
+
+        go_mode.background(lambda: go_mode.targets(refs), receive)
+
+    def card(self, request):
+        return request.card(self.targets.get(request.ref))
+
+    def matching(self, requests, query):
+        """Search live task names and locations without storing them in history."""
+        query = query.casefold()
+        matches = []
+        for ident, request in requests.items():
+            target = self.targets.get(request.ref)
+            if target and any(query in value.casefold() for value in
+                              (target['task'], target['destination'], 'pane ' + target['position'])):
+                matches.append(ident)
+        return matches
+
+    def visit(self, request, finished):
+        token = self.targets.get(request.ref, {}).get('id') if request else None
+        if token:
+            go_mode.background(lambda: go_mode.visit(request.ref, token), finished)
+        else:
+            finished(False)
+
+    def gtk_button(self, request, status, opened):
+        """Show a manual route on failure. Never consume a failed visit."""
+        from gi.repository import Gtk
+        button = Gtk.Button(label='Open conversation')
+        button.add_css_class('suggested-action')
+        shortcut = self.card(request)['agent']['shortcut']
+
+        def finished(ok):
+            button.set_sensitive(True)
+            button.set_label('Open conversation')
+            if ok:
+                opened()
+            else:
+                status.set_text('Couldn’t open the conversation. ' + shortcut)
+
+        def clicked(*_):
+            button.set_sensitive(False)
+            button.set_label('Opening…')
+            self.visit(request, finished)
+
+        button.connect('clicked', clicked)
+        return button

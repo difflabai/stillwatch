@@ -91,7 +91,13 @@ stillwatch agents remove cursor  # Disconnect one client
 
 Codex needs `websockets>=15` in the Python environment running the recorder (the `codex` package extra). Check `codex_status_connected` in `stillwatch doctor`. The listener reconnects automatically and withdraws its own card when the wait ends. A terminal prompt can cover the same wait. Sessions outside the connected daemon still need desktop notifications.
 
-The other integrations take effect when the client loads its configuration. Start a new session if needed. `agents status` checks the files and policy. It cannot confirm a running client has loaded them. The hooks never approve, reject, or respond to a request. Synthetic cards contain a source device, a short request identifier, and, where available, the project folder name and tmux pane. See [agent privacy](docs/privacy.md#optional-agent-inputs).
+The other integrations take effect when the client loads its configuration. Start a new session if needed. `agents status` checks the files and policy. It cannot confirm a running client has loaded them. The hooks never approve, reject, or respond to a request.
+
+Agent cards show the next step, the source device and, when available, the project and pane. **Open conversation** appears when a compatible local Go Mode service can match a Codex request to one reachable session. Press **Enter** to go there. If the jump fails, the card stays available with directions. **Esc** dismisses the alert without answering the agent. You can still find dismissed requests in history with **Super+Shift+N**. Search for the supplied task, action, or short request ID. A live match also lets you search by conversation title, account or pane.
+
+![A fictional Codex card asks the user to connect a watch to its dock, names the task and offers Open conversation](docs/screenshots/agent-request.png)
+
+GNOME can keep an older copy of the extension loaded until your next sign-in. A Dismiss-only card can still show the Go Mode keyboard route. The updated history window works immediately. See [agent privacy](docs/privacy.md#optional-agent-inputs).
 
 ### Ask for attention from a remote agent
 
@@ -107,12 +113,14 @@ The optional `--guidance` flag adds a marked section to each selected client's u
 An agent with shell access can also use these commands directly. Run both on the machine where it is working.
 
 ```sh
-receipt=$(stillwatch ping codex sign-in)
-# Once the user has finished signing in
+receipt=$(stillwatch ping codex manual --action "Connect the watch to its dock" --task "Set up the watch app")
+# Once the user has completed the step
 stillwatch resolve "$receipt"
 ```
 
 Use `approval`, `question`, `decision`, `sign-in`, or `manual` for the reason. The command accepts the five client names above, plus `chatgpt`, `grok-bot`, and `other`. If multiple headless sessions share a directory and lack session or pane identifiers, give each a separate, non-sensitive `--session` label. Repeated pings with the same client, session, and reason share a card while it is open.
+
+Both labels are optional. Give one concrete next step in `--action` (up to 96 characters) and a short name in `--task` (up to 64). These labels appear on paired devices. Leave out commands, links, codes, credentials and private details. If the labels are sensitive or rejected, omit them. The card will explain where to find the request.
 
 The receipt confirms local capture. Delivery to another computer requires a working [pairing](#shared-events-across-devices). An outstanding request can still alert after reconnecting. Dismissing the card on either desktop closes it on both. Dismissal never authorizes the underlying action.
 
@@ -217,6 +225,7 @@ node tests/test_extension.mjs
 node tests/test_opencode.mjs
 dbus-run-session -- /usr/bin/python3 tests/gui_constructor.py
 dbus-run-session -- /usr/bin/python3 tests/gui_history.py
+dbus-run-session -- /usr/bin/python3 tests/gui_agent_cards.py
 PYTHONPATH=src python3 scripts/screenshots.py
 python3 -m build
 ```

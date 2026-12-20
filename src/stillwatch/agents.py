@@ -18,6 +18,14 @@ KINDS = {
     'decision': 'Decision needed', 'sign-in': 'Input needed · Sign in',
     'manual': 'Input needed · Manual step', 'test': 'Stillwatch delivery test',
 }
+STEPS = {
+    'approval': 'Review the pending action and choose whether to allow it.',
+    'question': 'Read the latest question and reply in the conversation.',
+    'decision': 'Review the options and reply with your choice.',
+    'sign-in': 'Check which account is needed, sign in there and return to the conversation.',
+    'manual': 'Check the latest message for the steps. Reply there when you’re done.',
+    'test': 'No action needed. This is a delivery test.',
+}
 SESSION_VARS = {
     'codex': 'CODEX_THREAD_ID', 'claude': 'CLAUDE_CODE_SESSION_ID',
     'opencode': 'OPENCODE_SESSION_ID', 'grok': 'GROK_SESSION_ID',
@@ -40,6 +48,17 @@ CURSOR_REQUEST = re.compile(
 MAX_HOOK = 1_000_000
 
 
+def public_label(text, limit=96):
+    """Accept a deliberately written, display-only label, never a hook payload."""
+    if not isinstance(text, str) or len(text) > limit or not re.fullmatch(
+            r"[^\W\d_][\w ,’'?!()–-]*[.!?]?", text):
+        return ''
+    if re.search(r'\d{4}|[\w-]{25}|--| -[a-z]|\b(?:password|passcode|secret|token|api[ _-]?key|'
+                 r'authorization|bearer|sudo|ssh|curl|wget|powershell)\b', text, re.I):
+        return ''
+    return ' '.join(text.split())
+
+
 def digest(*parts):
     return hashlib.sha256('\0'.join(parts).encode()).hexdigest()
 
@@ -60,7 +79,8 @@ def event_kind(client, data):
     return None
 
 
-def record_request(db, policy, client, kind, session, request, cwd='', pane='', *, scope=''):
+def record_request(db, policy, client, kind, session, request, cwd='', pane='', *, scope='',
+                   action='', task=''):
     """Store only a short locator. Never put the agent's JSON on D-Bus or in argv."""
     from .history import record
     if 'agent' not in policy.get('attention_rules', routing.DEFAULT_RULES):
@@ -76,12 +96,18 @@ def record_request(db, policy, client, kind, session, request, cwd='', pane='', 
         locator.append('tmux ' + pane)
     # Keep simultaneous waits distinct without publishing native identifiers.
     locator.append('request ' + digest(client, session, request)[:8])
-    action = 'No action needed. This is a delivery test.' if kind == 'test' else f'Return to {app} to respond.'
-    body = ' · '.join(locator) + '\n' + action
+    # Keep the fixed title and locator compatible with existing authority,
+    # cooldown and retry logic. Never infer a summary from an agent's text.
+    lines = [' · '.join(locator)]
+    task, action = public_label(task, 64), public_label(action)
+    if task and kind != 'test':
+        lines.append('Task: ' + task)
+    lines.append('Next: ' + action if action and kind != 'test' else STEPS[kind])
+    body = '\n'.join(lines)
     return record(db, app, KINDS[kind], body, policy, agent_scope=scope)
 
 
-def ping(db, policy, client, kind, *, session=None):
+def ping(db, policy, client, kind, *, session=None, action='', task=''):
     """Queue one outstanding explicit request per agent, session and reason."""
     if not (policy.get('enabled') or policy.get('present_attention')):
         return None
@@ -102,7 +128,7 @@ def ping(db, policy, client, kind, *, session=None):
         if row:
             return row[0]
         ident = record_request(db, policy, client, kind, session, uuid.uuid4().hex,
-                               cwd, pane, scope=scope)
+                               cwd, pane, scope=scope, action=action, task=task)
         return db.execute('SELECT e.event FROM mesh_events e JOIN agent_requests r ON r.event=e.event '
                           'WHERE e.notification=? AND r.scope=?', (ident, scope)).fetchone()[0]
 
@@ -135,7 +161,12 @@ def command(args):
                 return 1
             print('Ping closed.')
         else:
-            receipt = ping(db, config(), args.client, args.reason, session=args.session)
+            if (args.action and not public_label(args.action)) or (args.task and not public_label(args.task, 64)):
+                print('Use a short, non-sensitive phrase for the task or action. '
+                      'Omit commands, links, codes and private details.', file=sys.stderr)
+                return 1
+            receipt = ping(db, config(), args.client, args.reason, session=args.session,
+                           action=args.action, task=args.task)
             if not receipt:
                 print('Ping disabled. Check the agent rule, app exclusions and presentation mode.', file=sys.stderr)
                 return 1

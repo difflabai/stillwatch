@@ -63,9 +63,16 @@ def guidance_path(client):
     }[client]
 
 
-def guidance_text(client):
+def guidance_text(client, *, legacy=False):
     header = ('---\ndescription: Stillwatch attention requests\nalwaysApply: true\n---\n'
               if client == 'cursor' else '')
+    labels = ('Keep prompts,\ncommands, and credentials out of the ping.' if legacy else
+              """When safe, add
+`--action "Plug in the test device"` and `--task "Device setup"`, replacing
+the examples with the next step and a short task name. Both labels appear on
+paired devices. Use plain words. Keep prompts, commands, links, codes,
+credentials and private details out of the ping. Omit sensitive labels.
+If a label is rejected, retry without it.""")
     return header + f'''
 <!-- BEGIN STILLWATCH AGENT PINGS -->
 ## When you need the user to act
@@ -74,8 +81,7 @@ Follow existing escalation instructions first. When work needs the user's own
 input, explain the exact request in this conversation. For a blocker described
 only in conversation, run `~/.local/bin/stillwatch ping {client} REASON`
 once on the machine running this session, including over SSH. Replace REASON
-with `approval`, `question`, `decision`, `sign-in`, or `manual`. Keep prompts,
-commands, and credentials out of the ping. Save the returned receipt and run
+with `approval`, `question`, `decision`, `sign-in`, or `manual`. {labels} Save the returned receipt and run
 `~/.local/bin/stillwatch resolve RECEIPT` on that machine when the request
 is answered or no longer relevant. A receipt or dismissal never grants consent.
 Skip pings for automatic permission dialogs, routine status, completion,
@@ -92,6 +98,12 @@ def guidance(client, action):
         raise ValueError('symlinked_guidance')
     original = path.read_bytes().decode('utf-8') if path.exists() else ''
     block = guidance_text(client)
+    previous = guidance_text(client, legacy=True)
+    if previous in original and block not in original:
+        if action == 'install':
+            write_client_file(path, original.replace(previous, block, 1))
+            return True
+        block = previous
     if block in original:
         if action != 'remove':
             return True
