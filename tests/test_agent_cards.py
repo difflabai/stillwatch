@@ -145,7 +145,7 @@ class Cards(unittest.TestCase):
             self.assertTrue(integrations.guidance('codex', 'status'))
             self.assertTrue(integrations.guidance('codex', 'install'))
             self.assertTrue(integrations.guidance('codex', 'install'))
-            self.assertEqual(path.read_text(newline=''), original + integrations.guidance_text('codex'))
+            self.assertEqual(path.read_bytes().decode(), original + integrations.guidance_text('codex'))
             self.assertTrue(integrations.guidance('codex', 'status'))
             self.assertFalse(integrations.guidance('codex', 'remove'))
             self.assertEqual(path.read_bytes(), original.encode())
