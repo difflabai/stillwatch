@@ -89,6 +89,8 @@ stillwatch agents remove cursor  # Disconnect one client
 | Cursor | An explicit request to decide, confirm, or unblock work in the last response line | `afterAgentResponse` hook in `~/.cursor/hooks.json` |
 | OpenCode | `permission.asked` and `question.asked` | Local plugin in `~/.config/opencode/plugins/stillwatch.js` |
 
+A Claude Code card closes on every paired device within a few seconds once you answer the prompt in its terminal or end the session. The recorder checks the status Claude Code keeps in `~/.claude/sessions` for sessions that opened a card. Requests it can’t match to a waiting session stay until you dismiss them.
+
 Codex needs `websockets>=15` in the Python environment running the recorder (the `codex` package extra). Check `codex_status_connected` in `stillwatch doctor`. The listener reconnects automatically and withdraws its own card when the wait ends. A terminal prompt can cover the same wait. Sessions outside the connected daemon still need desktop notifications.
 
 The other integrations take effect when the client loads its configuration. Start a new session if needed. `agents status` checks the files and policy. It cannot confirm a running client has loaded them. The hooks never approve, reject, or respond to a request.

@@ -14,7 +14,7 @@ AI mode is explicit opt-in. The authority first checks exclusions and the config
 
 ## Optional agent inputs
 
-The Claude Code, Grok, and Cursor hooks read agent-supplied JSON on standard input. The Cursor hook checks the last line of a response for a specific request. The OpenCode plugin passes the event type, session and request identifiers, and directory. Stillwatch discards the raw hook payload. The recorder keeps a display label, request kind, source device, short digest, and when available a project directory basename and tmux pane. These labels can identify a project. They appear on cards and replicate to paired devices.
+The Claude Code, Grok, and Cursor hooks read agent-supplied JSON on standard input. The Cursor hook checks the last line of a response for a specific request. The OpenCode plugin passes the event type, session and request identifiers, and directory. Stillwatch discards the raw hook payload. The recorder keeps a display label, request kind, source device, short digest, and when available a project directory basename and tmux pane. These labels can identify a project. They appear on cards and replicate to paired devices. For Claude Code, the hook and recorder also read the session’s status record in `~/.claude/sessions`, never its transcript. The path to that record and the start time of the wait stay in a local table until the wait ends.
 
 The optional Codex listener reads loaded session metadata through the local Unix socket. Metadata can include a preview, which is discarded. The listener does not request turns, resume threads, or answer approval requests. Its local wait table contains hashed thread identifiers and references to the corresponding events. `stillwatch agents remove codex` stops the listener.
 

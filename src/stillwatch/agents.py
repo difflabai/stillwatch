@@ -205,10 +205,20 @@ def hook(client, stream=None):
             cwd = data['workspace_roots'][0]
         from .decision import config
         from .history import connect
+        wait = None
+        if client == 'claude':
+            from . import claude_status
+            wait = claude_status.find(session)
+            if wait:
+                # Successive prompts can share a message. Keep each wait distinct
+                # so a new one never merges into a card we already withdrew.
+                request += f'\0{wait[1]}'
         policy = config()
         db = connect()
         try:
-            record_request(db, policy, client, kind, session, request, cwd, os.environ.get('TMUX_PANE', ''))
+            ident = record_request(db, policy, client, kind, session, request, cwd, os.environ.get('TMUX_PANE', ''))
+            if wait and ident is not None:
+                claude_status.remember(db, ident, wait)
         finally:
             db.close()
     except (ValueError, TypeError, OSError, RecursionError, sqlite3.Error):
