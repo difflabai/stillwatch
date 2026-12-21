@@ -20,7 +20,8 @@ flowchart LR
     H -->|Repeat| C
     H -->|New or severe escalation| I[Authenticated controller]
     I --> J[GNOME system modal]
-    J -->|Dismiss| C
+    J -->|Dismiss, answer or Later| C
+    C -->|Answer| W[Waiting agent]
 ```
 
 The monitor observes `org.freedesktop.Notifications.Notify` and `org.gtk.Notifications.AddNotification` without replacing the notification daemon. Public-service ownership is tracked so Ubuntu's forwarding call to Shell is not archived twice. The controller connection is separate from the monitoring connection because a D-Bus monitoring connection cannot make ordinary calls.
@@ -43,11 +44,17 @@ The `ping` command writes through the same recorder path, including when launche
 
 Request details travel as an optional `request` object on the `event` operation, and an answer as an optional `response` on an ordinary `dismiss` operation. No operation kind was added, so an older peer ignores and relays both. The receiver validates them again. Malformed details are dropped and the event kept; a malformed answer still dismisses. The first valid answer to reach the originating device wins. `stillwatch wait` polls that device's database once a second.
 
+An answered or closed ping stays in the originating database for up to seven days after it closed, even when ordinary retention would remove it. A waiting agent can then still read the result.
+
 **Later** writes to the local `attention_snoozes` table. The `ACTIVE` filter leaves out rows until they are due, so the recorder withdraws the card and shows it again.
 
 The recorder formats tagged agent requests at display time. The stored title and short request ID remain searchable. Optional task and action lines are plain text. A compatible desktop can resolve batches of up to 50 Codex and Claude Code event digests using `local.AgentAttention` on the session bus. The local title and location are presentation data. Neither notification text nor a project name can select a destination. An older shell can display the keyboard instructions in the ordinary card fields.
 
 The extension owns the bus name `io.github.difflabai.Stillwatch.Cards` when it can draw request details and send `Action` signals. The recorder then shows it every card. An extension loaded before an upgrade owns only `Gate`. It keeps ordinary cards, while agent cards open in the GTK window. Without either name, the window shows everything. The recorder checks each action against the stored request and shows the card again if nothing was saved.
+
+GNOME imports an extension's `extension.js` once per login. That file is therefore a small loader, and the card code lives in `gate.js`. The loader imports a fresh copy each time the extension is enabled, so the installer can disable and enable it to load an upgrade. The first upgrade from an extension without the loader needs a sign-out.
+
+Both card types ignore input for a moment after a card appears, or after its main button changes. A key press during that pause extends it. The corner reminder ignores a second click on **Done** or **Dismiss** when the item under it changes.
 
 **Open conversation** releases the modal grab and signals `OpenRequested` with the notification ID. The recorder verifies the active request and current destination, then uses the Go Mode picker and `local.SmartSwap` to navigate. A successful focus check dismisses the active card across the mesh, unless the agent is waiting for an answer. Then the recorder emits `Opened` and the request stays open. A refusal, timeout or changed target leaves the alert available. The history window can revisit an already dismissed card while the matching session is still available.
 

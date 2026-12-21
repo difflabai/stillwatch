@@ -13,6 +13,7 @@ Stillwatch keeps desktop notifications in a searchable inbox. In AI mode, explic
 - Uses amber for ordinary attention requests and red for drop-everything incidents.
 - Suppresses repeat interruptions for five minutes per issue. Severe escalation can break cooldown.
 - Keeps one outstanding modal per issue until you dismiss or mark it handled.
+- Shows what an agent needs, step by step, with a button for the right page or conversation. Your answer goes back to the waiting agent.
 - Shares deduplicated events and dismissals between paired devices over SSH. Handle an event once to handle it everywhere.
 - Offers an Android companion for phone capture and filtered alerts mirrored to a Pixel Watch. Phone cloud triage is off until you select apps.
 - Treats Slack pings, agents needing input, downtime, and meetings within 15 minutes as examples of important events. The policy is editable.
@@ -62,6 +63,18 @@ Stillwatch checks `excluded_apps` first. By default, two local rules recognize e
 
 For other **new** notifications, AI mode sends the app, title, and up to 3,000 body characters to [NanoGPT's Decisions API](https://docs.nano-gpt.com/api-reference/endpoint/decisions), using `typesafe/jev-1.13` by default. The model must explicitly choose to interrupt, with a probability of at least 0.85 for most categories or 0.65 for an agent request. Red requires a severe probability of at least 0.85. Local-only history stays private when you enable AI.
 
+### Upgrade
+
+```sh
+git pull
+./install.sh
+stillwatch agents status
+```
+
+Your settings and history are kept. The installer says whether you need to sign out. Coming from a version before answer buttons, sign out and back in once. Until then, agent requests open in a Stillwatch window with the same buttons. Later upgrades reload the extension without a sign-out.
+
+If you use ping instructions, the installer also lists any agents that still have an older copy and the command to update them. Start a new agent session to pick up the change. Paired devices can be upgraded one at a time, but upgrade each one that runs agents or shows cards to get steps and answers there.
+
 ### Check desktop delivery
 
 Run `stillwatch doctor` in your GNOME session. In AI or satellite mode, look for `recorder_filtering`, `gnome_gate`, and `app_delivery_outside_dnd`. On a satellite, `recent_server_sync` checks for a successful exchange with the pinned server during the last minute.
@@ -95,11 +108,26 @@ Codex needs `websockets>=15` in the Python environment running the recorder (the
 
 The other integrations take effect when the client loads its configuration. Start a new session if needed. `agents status` checks the files and policy. It cannot confirm a running client has loaded them. The hooks never approve, reject, or respond to a request.
 
-Agent cards show the next step, the source device and, when available, the project and pane. **Open conversation** appears when a compatible local Go Mode service can match a Codex or Claude Code request to one reachable session. **Enter** presses the highlighted button. If a jump fails, the card stays available with directions. **Esc** keeps the request in the corner of the screen, as does opening its page. It stays there until you answer it, dismiss it, choose **Later**, or the agent withdraws it. You can still find closed requests in history with **Super+Shift+N**. Search for the supplied task, action, or short request ID. A live match also lets you search by conversation title, account or pane.
+Agent cards show the next step, the source device and, when available, the project and pane. A ping can also add why it matters, numbered steps, a page to open and choices.
 
 ![A fictional Cursor card asks the user to turn on a nightly backup, lists three steps and offers a link button and Done](docs/screenshots/agent-request.png)
 
-GNOME can keep an older copy of the extension loaded until your next sign-in. Until then, agent requests open in a Stillwatch window with the same buttons. After upgrading, run `stillwatch agents status` to see whether an agent still has older ping instructions. See [agent privacy](docs/privacy.md#optional-agent-inputs).
+| Button | What it does |
+| --- | --- |
+| **Open example.com** | Opens the page the agent linked. The button names the site. |
+| **Open conversation** | Goes to the agent's terminal. See below. |
+| **Done** or a choice | Answers the waiting agent and closes the card on every paired device |
+| **Can’t do this** | Tells the agent to find another way |
+| **Later** | Brings the card back in 15 minutes or an hour |
+| **Dismiss** | Closes the card without an answer |
+
+The answer buttons need an agent that is waiting for one, so most requests from hooks don't have them. Approvals never do.
+
+**Enter** presses the highlighted button. On the GNOME card, **Esc** moves the request to a corner reminder, as does opening its page or conversation. It stays there until you answer it, dismiss it, choose **Later**, or the agent withdraws it. In the Stillwatch window, use the buttons. Closing the window brings the request back in 15 minutes. Cards ignore clicks and keys for a moment after they appear or change, so typing in another window can't answer one.
+
+**Open conversation** needs [Go Mode](https://github.com/255BITS/agent-attention) on the same desktop and works for Codex and Claude Code. It appears when Go Mode can match the request to one reachable session, usually in a tab opened through Go Mode. If a jump fails, the card stays available with directions.
+
+Find closed requests in history with **Super+Shift+N**. Search for the supplied task, action, or short request ID. A live match also lets you search by conversation title, account or pane. See [agent privacy](docs/privacy.md#optional-agent-inputs).
 
 ### Ask for attention from a remote agent
 
@@ -171,7 +199,7 @@ stillwatch disable-ai            # Local history and restore native banners
 stillwatch uninstall             # Remove managed install; retain private data
 ```
 
-AI mode adds **Super+Shift+N** for the inbox. **Mark handled** acknowledges an important item without deleting its history. Closing or dismissing an attention modal acknowledges its current item. No approval, sudo command, link, or other external action is executed by the notification UI.
+AI mode adds **Super+Shift+N** for the inbox. **Mark handled** acknowledges an important item without deleting its history. Dismissing an attention modal acknowledges its current item. Closing the Stillwatch window does the same, except that agent requests come back in 15 minutes. A card opens a page or conversation only when you press its button. It never approves a request or runs a command.
 
 The inbox displays 50 notifications per page to keep large archives responsive. Use **Previous** and **Next** to browse; search still covers the full retained history.
 
@@ -253,17 +281,20 @@ AI classification can be wrong. Stillwatch's AI mode deliberately suppresses nat
 ```sh
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 node --input-type=module --check < src/stillwatch/resources/extension/extension.js
+node --input-type=module --check < src/stillwatch/resources/extension/gate.js
 node tests/test_extension.mjs
+node tests/test_loader.mjs
 node tests/test_opencode.mjs
 dbus-run-session -- /usr/bin/python3 tests/gui_constructor.py
 dbus-run-session -- /usr/bin/python3 tests/bus_recorder.py
 dbus-run-session -- /usr/bin/python3 tests/gui_history.py
 dbus-run-session -- /usr/bin/python3 tests/gui_agent_cards.py
-/usr/bin/python3 tests/gui_window.py
+/usr/bin/python3 tests/gui_window.py  # Private headless GNOME Shell
+tests/shell/run.sh                    # The same for the GNOME cards; needs GNOME Shell 50
 PYTHONPATH=src python3 scripts/screenshots.py
 python3 -m build
 ```
 
-Tests cover typed responses, severity thresholds, privacy permissions, retention, search, priority ordering, cooldown boundaries, restart persistence, escalation, settings restoration, deduplication, bidirectional dismissal, offline recovery, lost replies, authority pinning, native dismissal hooks, and the real Python/Gio alert constructor. CI has no API key and makes no model requests. Screenshot generation uses an isolated temporary state directory and fictional fixtures. GNOME system-modal integration should be exercised in a GNOME 50 desktop session; mocked hooks and syntax checks are not a substitute for that manual check. See [architecture](docs/architecture.md) and [privacy](docs/privacy.md).
+Tests cover typed responses, severity thresholds, privacy permissions, retention, search, priority ordering, cooldown boundaries, restart persistence, escalation, settings restoration, deduplication, bidirectional dismissal, offline recovery, lost replies, authority pinning, native dismissal hooks, and the real Python/Gio alert constructor. CI has no API key and makes no model requests. Screenshot generation uses an isolated temporary state directory and fictional fixtures. `tests/shell/run.sh` draws and drives the cards in a private GNOME Shell 50. CI doesn't run it or `gui_window.py`, so run both after changing a card. Also check the extension in a real desktop session before a release. See [architecture](docs/architecture.md) and [privacy](docs/privacy.md).
 
 MIT licensed. Created by [mikkel](https://github.com/mikkel), published under [difflabai](https://github.com/difflabai).
