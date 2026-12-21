@@ -63,26 +63,88 @@ def guidance_path(client):
     }[client]
 
 
-def guidance_text(client):
+BEGIN = '<!-- BEGIN STILLWATCH AGENT PINGS -->'
+END = '<!-- END STILLWATCH AGENT PINGS -->'
+
+
+def _block(client, text):
     header = ('---\ndescription: Stillwatch attention requests\nalwaysApply: true\n---\n'
               if client == 'cursor' else '')
-    return header + f'''
-<!-- BEGIN STILLWATCH AGENT PINGS -->
-## When you need the user to act
+    return f'{header}\n{BEGIN}\n{text}{END}\n'
+
+
+def guidance_text(client):
+    return _block(client, f'''## When you need the user to act
+
+Follow existing escalation instructions first. When work needs the user's own
+input, explain the exact request in this conversation. For a blocker described
+only in conversation, run this once in the background, on the machine running
+this session, including over SSH:
+
+```sh
+~/.local/bin/stillwatch ping {client} REASON --wait \\
+  --action "Turn on the review automation" --task "Repository setup" \\
+  --detail "New pull requests get no review until it is on." \\
+  --step "Open the Automations tab" --step "Switch on Review" \\
+  --link "https://example.com/automations"
+```
+
+Replace REASON with `approval`, `question`, `decision`, `sign-in`, or `manual`,
+and the examples with your own. The user should be able to act from the card
+alone. Give the next step in `--action`, what is blocked in `--detail`, and each
+thing to do in order as a `--step` (up to 5). Add `--link` when there is a page
+to open: https, without a query or private address. For a `question` or
+`decision` with set choices, give each as an `--option` (2 to 4).
+All of it appears on paired devices. Use plain words. Keep prompts, commands,
+codes, credentials and private details out. If an option is rejected, reword
+or omit it.
+
+The first output line is a receipt. The next one arrives when the user responds:
+- `done`: the user says the step is finished. Verify it, then continue.
+- `cannot`: the user can't do it. Find another way or explain the problem.
+- `option: TEXT`: the user picked that choice.
+- `dismissed`: the alert was closed without an answer. Don't assume one.
+- `resolved`: the ping was withdrawn or replaced by a newer one.
+
+No reply, receipt or dismissal ever grants approval or permission. Get that in
+the conversation or the client's own prompt. If you can't run commands in the
+background, add `--timeout 1` and check later with
+`~/.local/bin/stillwatch wait RECEIPT --timeout 1`, which prints `timeout`
+while the card is open.
+Run `~/.local/bin/stillwatch resolve RECEIPT` on that machine when the request
+is answered elsewhere or no longer relevant.
+Skip pings for automatic permission dialogs, routine status, completion,
+optional follow-ups, and waits another agent can resolve. If pinging fails,
+still ask in the conversation.
+''')
+
+
+def previous_guidance(client):
+    """Every block an earlier release installed, exactly as shipped, newest first."""
+    return [_block(client, f'''## When you need the user to act
 
 Follow existing escalation instructions first. When work needs the user's own
 input, explain the exact request in this conversation. For a blocker described
 only in conversation, run `~/.local/bin/stillwatch ping {client} REASON`
 once on the machine running this session, including over SSH. Replace REASON
-with `approval`, `question`, `decision`, `sign-in`, or `manual`. Keep prompts,
-commands, and credentials out of the ping. Save the returned receipt and run
+with `approval`, `question`, `decision`, `sign-in`, or `manual`. {labels} Save the returned receipt and run
 `~/.local/bin/stillwatch resolve RECEIPT` on that machine when the request
 is answered or no longer relevant. A receipt or dismissal never grants consent.
 Skip pings for automatic permission dialogs, routine status, completion,
 optional follow-ups, and waits another agent can resolve. If pinging fails,
 still ask in the conversation.
-<!-- END STILLWATCH AGENT PINGS -->
-'''
+''') for labels in ("""When safe, add
+`--action "Plug in the test device"` and `--task "Device setup"`, replacing
+the examples with the next step and a short task name. Both labels appear on
+paired devices. Use plain words. Keep prompts, commands, links, codes,
+credentials and private details out of the ping. Omit sensitive labels.
+If a label is rejected, retry without it.""", 'Keep prompts,\ncommands, and credentials out of the ping.')]
+
+
+def guidance_outdated(client):
+    path = guidance_path(client)
+    text = path.read_bytes().decode('utf-8') if path.exists() and not path.is_symlink() else ''
+    return guidance_text(client) not in text and any(block in text for block in previous_guidance(client))
 
 
 def guidance(client, action):
@@ -92,6 +154,12 @@ def guidance(client, action):
         raise ValueError('symlinked_guidance')
     original = path.read_bytes().decode('utf-8') if path.exists() else ''
     block = guidance_text(client)
+    if block not in original:
+        previous = next((text for text in previous_guidance(client) if text in original), None)
+        if previous and action == 'install':
+            write_client_file(path, original.replace(previous, block, 1))
+            return True
+        block = previous or block
     if block in original:
         if action != 'remove':
             return True
@@ -175,7 +243,8 @@ def manage(action, clients, *, with_guidance=False):
             state = 'configured' if enabled else 'not configured'
             if with_guidance or action in ('remove', 'status'):
                 if guidance(client, action):
-                    state += ' with ping instructions'
+                    state += (' with older ping instructions. Run: stillwatch agents install --guidance ' + client
+                              if guidance_outdated(client) else ' with ping instructions')
             print(CLIENTS[client], state)
         except (OSError, ValueError):
             print(CLIENTS[client], 'configuration could not be safely updated. Check hooks and instructions.')

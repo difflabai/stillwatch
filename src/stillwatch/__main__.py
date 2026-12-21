@@ -7,6 +7,12 @@ import sys
 import subprocess
 from . import __version__
 
+def seconds(text):
+    value = int(text)
+    if value < 0:
+        raise ValueError
+    return value
+
 def main():
     parser = argparse.ArgumentParser(prog='stillwatch', description='A quiet GNOME inbox with AI attention triage.')
     parser.add_argument('--version', action='version', version=__version__)
@@ -33,6 +39,18 @@ def main():
     ping.add_argument('client', choices=tuple(SOURCES))
     ping.add_argument('reason', nargs='?', choices=tuple(KINDS), default='question')
     ping.add_argument('--session', help='Optional local deduplication label for a separate session')
+    ping.add_argument('--action', default='', help='Short next step visible on paired devices (96 characters). No prompts, commands or secrets.')
+    ping.add_argument('--task', default='', help='Optional non-sensitive conversation label visible on paired devices (64 characters)')
+    # Validated by hand: a rejected value must never be echoed.
+    ping.add_argument('--detail', default='', help='Why it matters or what is blocked (240 characters)')
+    ping.add_argument('--step', action='append', default=[], help='One thing to do, in order. Repeat up to 5 times (140 characters each)')
+    ping.add_argument('--link', default='', help='The https page where the user can act, without a query or sign-in details')
+    ping.add_argument('--option', action='append', default=[], help='One choice for a question or decision. Repeat 2 to 4 times (40 characters each)')
+    ping.add_argument('--wait', action='store_true', help='After the receipt, wait and print what the user chose')
+    ping.add_argument('--timeout', type=seconds, help='Stop waiting after this many seconds (exit status 3)')
+    wait = commands.add_parser('wait', help='Wait for the user to respond to a ping made on this device')
+    wait.add_argument('receipt', help='Receipt printed by stillwatch ping')
+    wait.add_argument('--timeout', type=seconds, help='Stop waiting after this many seconds (exit status 3)')
     resolve = commands.add_parser('resolve', help='Close an explicit ping made on this device')
     resolve.add_argument('receipt', help='Receipt printed by stillwatch ping')
     view = commands.add_parser('view', help='Open notification history')
@@ -74,6 +92,8 @@ def main():
     phone_commands.add_parser('run')
     phone_commands.add_parser('status')
     args = parser.parse_args()
+    if args.command == 'ping' and args.timeout is not None and not args.wait:
+        parser.error('--timeout needs --wait')
     try:
         if args.command == 'agents':
             from .integrations import manage
@@ -82,7 +102,7 @@ def main():
         elif args.command == 'agent':
             from .agents import hook
             hook(args.client)
-        elif args.command in ('ping', 'resolve'):
+        elif args.command in ('ping', 'wait', 'resolve'):
             from .agents import command
             return command(args)
         elif args.command == 'phone':

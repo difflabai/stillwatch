@@ -6,6 +6,8 @@ from pathlib import Path
 import re
 import sqlite3
 import sys
+import time
+import unicodedata
 import uuid
 
 from . import mesh, routing
@@ -17,6 +19,14 @@ KINDS = {
     'approval': 'Approval requested', 'question': 'Input needed',
     'decision': 'Decision needed', 'sign-in': 'Input needed · Sign in',
     'manual': 'Input needed · Manual step', 'test': 'Stillwatch delivery test',
+}
+STEPS = {
+    'approval': 'Review the pending action and choose whether to allow it.',
+    'question': 'Read the latest question and reply in the conversation.',
+    'decision': 'Review the options and reply with your choice.',
+    'sign-in': 'Check which account is needed, sign in there and return to the conversation.',
+    'manual': 'Check the latest message for the steps. Reply there when you’re done.',
+    'test': 'No action needed. This is a delivery test.',
 }
 SESSION_VARS = {
     'codex': 'CODEX_THREAD_ID', 'claude': 'CLAUDE_CODE_SESSION_ID',
@@ -38,6 +48,83 @@ CURSOR_REQUEST = re.compile(
     re.IGNORECASE,
 )
 MAX_HOOK = 1_000_000
+SENSITIVE = (r'\b(?:password|passcode|secret|token|api[ _-]?key|'
+             r'authorization|bearer|sudo|ssh|curl|wget|powershell)\b')
+NOT_PUBLIC = re.compile(
+    SENSITIVE + r'|\S{25}|\d{6}|\w://|\bwww\.|\bmailto:|\w\.[a-z]{2,}/\w'
+    r'|(?:^|\s)--?[a-z]|\$\(|`|\||&&', re.I)
+LINK = re.compile(
+    r"https://((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,58}[a-z0-9]))"
+    r"(?:/[a-z0-9._~!$&'()*+,;=:@%/-]*)?", re.I | re.ASCII)
+DETAIL, STEP, MAX_STEPS, OPTION, MAX_OPTIONS = 240, 140, 5, 40, 4
+CHOICES = ('done', 'cannot', 'option')
+
+
+def public_label(text, limit=96):
+    """Accept a deliberately written, display-only label, never a hook payload."""
+    if not isinstance(text, str) or len(text) > limit or not re.fullmatch(
+            r"[^\W\d_][\w ,’'?!()–-]*[.!?]?", text):
+        return ''
+    if re.search(r'\d{4}|[\w-]{25}|--| -[a-z]|' + SENSITIVE, text, re.I):
+        return ''
+    return ' '.join(text.split())
+
+
+def public_text(text, limit):
+    """Accept a sentence written for the card. Digits and punctuation are fine, secrets aren't."""
+    text = _line(text, limit)
+    if not text or NOT_PUBLIC.search(unicodedata.normalize('NFKC', text)):
+        return ''
+    return text
+
+
+def _line(text, limit):
+    if not isinstance(text, str) or len(text) > limit or not text.isprintable():
+        return ''
+    return ' '.join(text.split())
+
+
+def link_host(link):
+    """The host of a plain https page, or '' for anything we won't put on a button."""
+    match = LINK.fullmatch(link) if isinstance(link, str) and len(link) <= 300 else None
+    host = match[1].lower() if match else ''
+    return '' if len(host) > 253 or host.endswith(('.localhost', '.localdomain')) else host
+
+
+def request_kind(title):
+    return next((kind for kind, value in KINDS.items() if value == title), None)
+
+
+def clean_request(kind, value):
+    """Validate shared request details. Return None when they are empty or malformed."""
+    if kind not in KINDS or not isinstance(value, dict):
+        return None
+    detail, link, reply = value.get('detail', ''), value.get('link', ''), value.get('reply', False)
+    steps, options = value.get('steps', []), value.get('options', [])
+    if (not all(isinstance(item, str) for item in (detail, link)) or not isinstance(reply, bool)
+            or not all(isinstance(item, list) for item in (steps, options))
+            or len(steps) > MAX_STEPS or len(options) not in (0, *range(2, MAX_OPTIONS + 1))):
+        return None
+    result = dict(detail=_line(detail, DETAIL), steps=[_line(step, STEP) for step in steps], link=link,
+                  options=[_line(option, OPTION) for option in options], reply=reply)
+    if (detail and not result['detail'] or link and not link_host(link)
+            or not all(result['steps'] + result['options'])
+            or len({option.casefold() for option in result['options']}) != len(options)
+            or options and kind not in ('question', 'decision')
+            or reply and kind in ('approval', 'test')):
+        return None
+    return result if any(result.values()) else None
+
+
+def clean_response(value, events):
+    """Check the shape of an answer. The stored request decides whether it applies."""
+    if not isinstance(value, dict) or value.get('event') not in events:
+        return None
+    choice, option, at = value.get('choice'), value.get('option'), value.get('at')
+    if (choice not in CHOICES or (type(option) is not int if choice == 'option' else option is not None)
+            or type(at) not in (int, float) or not 0 <= at < 1e12):
+        return None
+    return dict(event=value['event'], choice=choice, option=option, at=at)
 
 
 def digest(*parts):
@@ -60,7 +147,8 @@ def event_kind(client, data):
     return None
 
 
-def record_request(db, policy, client, kind, session, request, cwd='', pane='', *, scope=''):
+def record_request(db, policy, client, kind, session, request, cwd='', pane='', *, scope='',
+                   action='', task='', details=None, hook=False):
     """Store only a short locator. Never put the agent's JSON on D-Bus or in argv."""
     from .history import record
     if 'agent' not in policy.get('attention_rules', routing.DEFAULT_RULES):
@@ -76,13 +164,32 @@ def record_request(db, policy, client, kind, session, request, cwd='', pane='', 
         locator.append('tmux ' + pane)
     # Keep simultaneous waits distinct without publishing native identifiers.
     locator.append('request ' + digest(client, session, request)[:8])
-    action = 'No action needed. This is a delivery test.' if kind == 'test' else f'Return to {app} to respond.'
-    body = ' · '.join(locator) + '\n' + action
-    return record(db, app, KINDS[kind], body, policy, agent_scope=scope)
+    # Keep the fixed title and locator compatible with existing authority,
+    # cooldown and retry logic. Never infer a summary from an agent's text.
+    lines = [' · '.join(locator)]
+    body = '\n'.join(lines + _labels(kind, action, task))
+    return record(db, app, KINDS[kind], body, policy, agent_scope=scope,
+                  agent_details=details, agent_hook=hook)
 
 
-def ping(db, policy, client, kind, *, session=None):
+def _labels(kind, action, task):
+    task, action = public_label(task, 64), public_label(action)
+    lines = ['Task: ' + task] if task and kind != 'test' else []
+    return lines + ['Next: ' + action if action and kind != 'test' else STEPS[kind]]
+
+
+def ping(db, policy, client, kind, *, session=None, action='', task='', detail='', steps=(),
+         link='', options=(), reply=False):
     """Queue one outstanding explicit request per agent, session and reason."""
+    # Consent happens only in the agent's own UI, so an approval has no reply.
+    details = dict(detail=detail, steps=list(steps), link=link, options=list(options),
+                   reply=reply and kind not in ('approval', 'test'))
+    if any(details.values()):
+        details = clean_request(kind, details)
+        if not details:
+            raise ValueError('invalid_request_details')
+    else:
+        details = None
     if not (policy.get('enabled') or policy.get('present_attention')):
         return None
     if 'agent' not in policy.get('attention_rules', routing.DEFAULT_RULES) or routing.excluded(SOURCES[client], policy):
@@ -96,15 +203,26 @@ def ping(db, policy, client, kind, *, session=None):
         if not db.in_transaction:
             db.execute('BEGIN IMMEDIATE')
         row = db.execute(
-            'SELECT e.event FROM agent_requests r JOIN mesh_events e ON r.event=e.event '
+            'SELECT e.event,n.id,n.body,r.extra FROM agent_requests r JOIN mesh_events e ON r.event=e.event '
             'JOIN notifications n ON n.id=e.notification WHERE r.scope=? AND n.attention_dismissed=0 '
             'AND e.device=? LIMIT 1', (scope, mesh.identity(db)[0])).fetchone()
         if row:
-            return row[0]
+            same = (row[2].split('\n')[1:] == _labels(kind, action, task)
+                    and json.loads(row[3] or 'null') == details)
+            if same or not (details or action or task):
+                return row[0]
+            # The agent now asks for something else. Reusing this receipt
+            # could hand it the answer to its previous question.
+            _withdraw(db, *row[:2])
         ident = record_request(db, policy, client, kind, session, uuid.uuid4().hex,
-                               cwd, pane, scope=scope)
+                               cwd, pane, scope=scope, action=action, task=task, details=details)
         return db.execute('SELECT e.event FROM mesh_events e JOIN agent_requests r ON r.event=e.event '
                           'WHERE e.notification=? AND r.scope=?', (ident, scope)).fetchone()[0]
+
+
+def _withdraw(db, event, ident):
+    db.execute('UPDATE agent_requests SET resolved=1 WHERE event=?', (event,))
+    mesh.dismiss(db, ident, commit=False)
 
 
 def resolve(db, receipt):
@@ -115,13 +233,97 @@ def resolve(db, receipt):
         row = db.execute(
             'SELECT e.notification,n.attention_dismissed FROM agent_requests r '
             'JOIN mesh_events e ON e.event=r.event JOIN notifications n ON n.id=e.notification '
-            'WHERE e.event=? AND r.scope IS NOT NULL AND e.device=?',
+            'WHERE e.event=? AND r.scope IS NOT NULL AND r.hook=0 AND e.device=?',
             (receipt, mesh.identity(db)[0])).fetchone()
         if row is None:
             return False
         if not row[1]:
-            mesh.dismiss(db, row[0])
+            _withdraw(db, receipt, row[0])
         return True
+
+
+def answer(db, ident, choice, option=None):
+    """Record what the user clicked and close the card everywhere. Never an approval."""
+    with db:
+        if not db.in_transaction:
+            db.execute('BEGIN IMMEDIATE')
+        rows = db.execute('SELECT r.event FROM agent_requests r JOIN mesh_events e ON e.event=r.event '
+                          'WHERE e.notification=? AND r.extra IS NOT NULL', (ident,)).fetchall()
+        if len(rows) != 1:
+            return False
+        response = clean_response(dict(event=rows[0][0], choice=choice, option=option, at=time.time()), rows[0])
+        if not response or not mesh.store_response(db, response):
+            return False
+        mesh.dismiss(db, ident, response=response, commit=False)
+        return True
+
+
+def outcome(db, receipt):
+    """None for an unknown local ping, '' while it is open, then the line for the agent."""
+    rows = db.execute(
+        'SELECT n.attention_dismissed,r.extra,r.answer,r.resolved FROM agent_requests r '
+        'JOIN mesh_events e ON e.event=r.event JOIN notifications n ON n.id=e.notification '
+        'WHERE e.event=? AND r.scope IS NOT NULL AND r.hook=0 AND e.device=?',
+        (receipt, mesh.identity(db)[0])).fetchall()
+    if not rows:
+        return None
+    dismissed, extra, reply, resolved = rows[0]
+    if reply:
+        reply = json.loads(reply)
+        if reply['choice'] == 'option':
+            return 'option: ' + json.loads(extra)['options'][reply['option']]
+        return reply['choice']
+    return ('resolved' if resolved else 'dismissed') if dismissed else ''
+
+
+def wait(db, receipt, timeout=None):
+    """Block until the user responds. Print one line and return the exit status."""
+    deadline = None if timeout is None else time.monotonic() + timeout
+    known = False
+    while True:
+        try:
+            result = outcome(db, receipt)
+            if result is None:
+                if not known:
+                    print('No matching local agent ping.', file=sys.stderr)
+                    return 1
+                # A card has to be closed before its history can be cleared.
+                result = 'dismissed'
+            known = True
+            if result:
+                print(result, flush=True)
+                return 0
+        except sqlite3.OperationalError:
+            pass  # Briefly locked. A long wait must survive that.
+        remaining = 1 if deadline is None else deadline - time.monotonic()
+        if remaining <= 0:
+            print('timeout', flush=True)
+            return 3
+        time.sleep(min(1, remaining))
+
+
+def _problem(args):
+    """Name an unusable option without repeating its value."""
+    if (args.action and not public_label(args.action)) or (args.task and not public_label(args.task, 64)):
+        return ('Use a short, non-sensitive phrase for the task or action. '
+                'Omit commands, links, codes and private details.')
+    if args.option and args.reason not in ('question', 'decision'):
+        return '--option works only with question or decision.'
+    if len(args.step) > MAX_STEPS:
+        return f'Use --step at most {MAX_STEPS} times.'
+    if args.option and not 2 <= len(args.option) <= MAX_OPTIONS:
+        return f'Give --option two to {MAX_OPTIONS} times.'
+    for name, values, limit in (('--detail', [args.detail] if args.detail else [], DETAIL),
+                                ('--step', args.step, STEP), ('--option', args.option, OPTION)):
+        if not all(public_text(value, limit) for value in values):
+            return (f'{name} was not accepted. Use one plain line of up to {limit} characters. '
+                    'Omit commands, links, codes and secrets.')
+    if len({' '.join(option.split()).casefold() for option in args.option}) != len(args.option):
+        return 'Make each --option different.'
+    if args.link and not link_host(args.link):
+        return ('--link was not accepted. Use an https page address of up to 300 characters, '
+                'without a sign-in, port, question mark or # part.')
+    return ''
 
 
 def command(args):
@@ -134,14 +336,32 @@ def command(args):
                 print('No matching local agent ping.', file=sys.stderr)
                 return 1
             print('Ping closed.')
+            result = outcome(db, args.receipt)
+            if result not in (None, '', 'resolved', 'dismissed'):
+                print(result)
+        elif args.command == 'wait':
+            return wait(db, args.receipt, args.timeout)
         else:
-            receipt = ping(db, config(), args.client, args.reason, session=args.session)
+            problem = _problem(args)
+            if problem:
+                print(problem, file=sys.stderr)
+                return 1
+            receipt = ping(db, config(), args.client, args.reason, session=args.session,
+                           action=args.action, task=args.task, detail=args.detail, steps=args.step,
+                           link=args.link, options=args.option, reply=args.wait)
             if not receipt:
                 print('Ping disabled. Check the agent rule, app exclusions and presentation mode.', file=sys.stderr)
                 return 1
             # A receipt proves local capture only. The peer may be offline.
-            print(receipt)
+            print(receipt, flush=True)
+            if args.reason in ('manual', 'sign-in') and not args.step and not args.link:
+                print('Tip: next time add --step, --link and --wait so the user can act from the card '
+                      'and you get the answer.', file=sys.stderr, flush=True)
+            if args.wait:
+                return wait(db, receipt, args.timeout)
         return 0
+    except KeyboardInterrupt:
+        return 130
     finally:
         db.close()
 
@@ -185,7 +405,10 @@ def hook(client, stream=None):
         policy = config()
         db = connect()
         try:
-            ident = record_request(db, policy, client, kind, session, request, cwd, os.environ.get('TMUX_PANE', ''))
+            # The local scope lets Go Mode find this session. It is not a ping.
+            scope = digest('claude', 'hook', session) if client == 'claude' else ''
+            ident = record_request(db, policy, client, kind, session, request, cwd,
+                                   os.environ.get('TMUX_PANE', ''), scope=scope, hook=True)
             if wait and ident is not None:
                 claude_status.remember(db, ident, wait)
         finally:

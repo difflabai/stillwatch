@@ -10,6 +10,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 
 from .paths import CONFIG_HOME, DATA_HOME, CONFIG_DIR, DATA_DIR, STATE_DIR, GATE_UUID, private_write
 from .decision import INSTRUCTIONS, CRITERIA, classify, config
@@ -57,6 +58,43 @@ def presentation_status(codex=False):
         bus.close()
 
 
+def _owned(name):
+    import dbus
+    try:
+        bus = dbus.SessionBus(private=True)
+    except dbus.DBusException:
+        return False
+    try:
+        return bool(bus.name_has_owner(APPLICATION_ID + '.' + name))
+    finally:
+        bus.close()
+
+
+def _reload_extension():
+    """Load new card code without a sign-out. The running loader must support it."""
+    def wait_until(owned, limit):
+        deadline = time.monotonic() + limit
+        while _owned('Cards') != owned:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.1)
+        return True
+
+    if not shutil.which('gnome-extensions'):
+        return False
+    # A hung command is stopped after ten seconds. Always send the enable, so a
+    # failed disable never leaves the extension off.
+    def run(action):
+        subprocess.run(['timeout', '10', 'gnome-extensions', action, GATE_UUID], check=False)
+
+    try:
+        run('disable')
+        stopped = wait_until(False, 5)
+    finally:
+        run('enable')
+    return wait_until(True, 5) and stopped
+
+
 def doctor(runtime=False):
     session_environment()
     results = {}
@@ -88,6 +126,8 @@ def doctor(runtime=False):
                 results['recent_server_sync'] = authority_recent()
                 if not results['recent_server_sync']:
                     print('No exchange with the pinned server in the last minute. Check stillwatch sync status.')
+            if results['gnome_gate'] and not _owned('Cards'):
+                print('GNOME is still running the previous Stillwatch extension. Sign out and back in once to load the new one.')
             if not results['gnome_gate'] or not results['app_delivery_outside_dnd']:
                 print('Run stillwatch repair in your GNOME session to restore banner filtering.')
     for name, present in results.items():
@@ -133,6 +173,7 @@ def install(dry_run=False, enable_ai=False):
     checks = doctor()
     if not all(checks[k] for k in ('gi', 'dbus', 'gtk4_adwaita', 'session_bus')):
         raise RuntimeError('Install the GTK/Python system dependencies and run from your desktop session.')
+    reloadable = _owned('Cards')
     manifest = json.loads(MANIFEST.read_text()) if MANIFEST.exists() else {'files': {}}
     def write(path, data):
         path = Path(path)
@@ -199,6 +240,16 @@ StartupNotify=true
     if enable_ai:
         activate_ai()
     print('Installed Stillwatch. Open it from your app launcher or run stillwatch view.')
+    from .integrations import CLIENTS, guidance_outdated
+    outdated = [client for client in CLIENTS if guidance_outdated(client)]
+    if outdated:
+        print('Some agents have older ping instructions. Update them with: '
+              'stillwatch agents install --guidance ' + ' '.join(outdated))
+    if reloadable and _reload_extension():
+        print('Reloaded the GNOME extension. You don’t need to sign out.')
+    elif reloadable or config().get('enabled') or config().get('present_attention'):
+        print('Sign out and back in once to finish upgrading the GNOME extension. '
+              'Until then, agent cards already work through the Stillwatch window.')
     if not enable_ai:
         current = config()
         if current.get('enabled'):

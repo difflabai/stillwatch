@@ -24,7 +24,7 @@ An agent waiting for a sudo step gets amber. A serious active outage gets red. N
 
 | Needs your attention | Drop everything |
 | --- | --- |
-| ![Amber fictional sudo request](docs/screenshots/attention.png) | ![Red fictional production outage](docs/screenshots/severe.png) |
+| ![Amber fictional request with numbered steps, a link button, Done, Later and Can’t do this](docs/screenshots/attention.png) | ![Red fictional production outage](docs/screenshots/severe.png) |
 
 These are actual GTK previews rendered with fictional data. Once the GNOME extension loads, attention alerts become desktop-wide system modals with a dimmed background and keyboard/input grab. The screenshots never capture other applications or a real notification database.
 
@@ -93,7 +93,13 @@ A Claude Code card closes on every paired device within a few seconds once you a
 
 Codex needs `websockets>=15` in the Python environment running the recorder (the `codex` package extra). Check `codex_status_connected` in `stillwatch doctor`. The listener reconnects automatically and withdraws its own card when the wait ends. A terminal prompt can cover the same wait. Sessions outside the connected daemon still need desktop notifications.
 
-The other integrations take effect when the client loads its configuration. Start a new session if needed. `agents status` checks the files and policy. It cannot confirm a running client has loaded them. The hooks never approve, reject, or respond to a request. Synthetic cards contain a source device, a short request identifier, and, where available, the project folder name and tmux pane. See [agent privacy](docs/privacy.md#optional-agent-inputs).
+The other integrations take effect when the client loads its configuration. Start a new session if needed. `agents status` checks the files and policy. It cannot confirm a running client has loaded them. The hooks never approve, reject, or respond to a request.
+
+Agent cards show the next step, the source device and, when available, the project and pane. **Open conversation** appears when a compatible local Go Mode service can match a Codex or Claude Code request to one reachable session. **Enter** presses the highlighted button. If a jump fails, the card stays available with directions. **Esc** keeps the request in the corner of the screen, as does opening its page. It stays there until you answer it, dismiss it, choose **Later**, or the agent withdraws it. You can still find closed requests in history with **Super+Shift+N**. Search for the supplied task, action, or short request ID. A live match also lets you search by conversation title, account or pane.
+
+![A fictional Cursor card asks the user to turn on a nightly backup, lists three steps and offers a link button and Done](docs/screenshots/agent-request.png)
+
+GNOME can keep an older copy of the extension loaded until your next sign-in. Until then, agent requests open in a Stillwatch window with the same buttons. After upgrading, run `stillwatch agents status` to see whether an agent still has older ping instructions. See [agent privacy](docs/privacy.md#optional-agent-inputs).
 
 ### Ask for attention from a remote agent
 
@@ -109,14 +115,46 @@ The optional `--guidance` flag adds a marked section to each selected client's u
 An agent with shell access can also use these commands directly. Run both on the machine where it is working.
 
 ```sh
-receipt=$(stillwatch ping codex sign-in)
-# Once the user has finished signing in
-stillwatch resolve "$receipt"
+stillwatch ping codex manual --wait \
+  --action "Connect the watch to its dock" --task "Set up the watch app" \
+  --detail "The app can't be tested until the watch is charging." \
+  --step "Put the watch on its dock" --step "Unlock the watch" \
+  --link "https://example.com/watch-setup"
 ```
 
-Use `approval`, `question`, `decision`, `sign-in`, or `manual` for the reason. The command accepts the five client names above, plus `chatgpt`, `grok-bot`, and `other`. If multiple headless sessions share a directory and lack session or pane identifiers, give each a separate, non-sensitive `--session` label. Repeated pings with the same client, session, and reason share a card while it is open.
+The first line is a receipt. `--wait` keeps the command running until you respond, then prints one more line:
+
+| Output | Meaning |
+| --- | --- |
+| `done` | You say the step is finished. The agent should check. |
+| `cannot` | You can't do it. The agent should find another way or explain. |
+| `option: TEXT` | You picked one of the choices |
+| `dismissed` | The alert was closed without an answer |
+| `resolved` | The agent withdrew the ping or replaced it with a new one |
+| `timeout` | `--timeout SECONDS` ran out first. The card stays open. Exit status 3. |
+
+An answer only reports what you clicked. It never grants approval or permission. Approval requests have no reply buttons; decide those in the agent's own window.
+
+Without `--wait`, the card can't send an answer. Use `stillwatch wait RECEIPT` to pick up waiting again after a timeout. `stillwatch resolve RECEIPT` closes the card when the request no longer matters, and prints the answer if there was one.
+
+Use `approval`, `question`, `decision`, `sign-in`, or `manual` for the reason. The command accepts the five client names above, plus `chatgpt`, `grok-bot`, and `other`. If multiple headless sessions share a directory and lack session or pane identifiers, give each a separate, non-sensitive `--session` label. Repeated pings with the same client, session, and reason share a card while it is open. A ping with different details replaces it, and the earlier `--wait` ends with `resolved`.
+
+Every detail is optional:
+
+| Option | Use |
+| --- | --- |
+| `--action` | The one thing to do next, up to 96 characters |
+| `--task` | A short name for the work, up to 64 characters |
+| `--detail` | Why it matters or what is blocked, up to 240 characters |
+| `--step` | One thing to do, in order. Up to five, 140 characters each |
+| `--link` | The `https` page to open. No sign-in details, port, query or `#` part |
+| `--option` | One choice for a `question` or `decision`. Two to four, 40 characters each |
+
+These details appear on paired devices. Leave out commands, codes, credentials and private details. Stillwatch rejects text that looks like one of those and names the option at fault. If a detail is sensitive, omit it. A card without steps, a link or choices sends you to the conversation instead.
 
 The receipt confirms local capture. Delivery to another computer requires a working [pairing](#shared-events-across-devices). An outstanding request can still alert after reconnecting. Dismissing the card on either desktop closes it on both. Dismissal never authorizes the underlying action.
+
+**Later** hides a card for 15 minutes or an hour on this desktop only. The agent keeps waiting, and paired devices still show the card. Severe alerts can't be put off.
 
 To check the route, run `stillwatch ping codex test` on the remote host. Look for one **Stillwatch delivery test** card on the laptop, then dismiss it. Check `stillwatch sync status` on the laptop if the card doesn't arrive.
 
@@ -218,7 +256,10 @@ node --input-type=module --check < src/stillwatch/resources/extension/extension.
 node tests/test_extension.mjs
 node tests/test_opencode.mjs
 dbus-run-session -- /usr/bin/python3 tests/gui_constructor.py
+dbus-run-session -- /usr/bin/python3 tests/bus_recorder.py
 dbus-run-session -- /usr/bin/python3 tests/gui_history.py
+dbus-run-session -- /usr/bin/python3 tests/gui_agent_cards.py
+/usr/bin/python3 tests/gui_window.py
 PYTHONPATH=src python3 scripts/screenshots.py
 python3 -m build
 ```
