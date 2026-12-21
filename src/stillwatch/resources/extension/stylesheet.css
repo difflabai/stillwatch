@@ -5,7 +5,7 @@
     border-radius: 10px;
     padding: 22px;
     spacing: 12px;
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.65);
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5);
     color: #fff3f3;
 }
 .attention-gate-modal .modal-dialog-content-box { spacing: 12px; }
@@ -18,37 +18,90 @@
 .attention-gate-body { font-size: 14px; color: #eadfe1; }
 .attention-gate-bottom { spacing: 14px; }
 .attention-gate-footnote { font-size: 11px; color: #c1aeb3; }
-.attention-gate-dismiss { background-color: #9d7819; color: white; border-radius: 5px; padding: 10px 20px; font-size: 12px; font-weight: bold; }
-.attention-gate-dismiss:hover { background-color: #ba922c; }
+.attention-gate-dismiss { background-color: #866512; color: white; border-radius: 5px; padding: 10px 20px; font-size: 12px; font-weight: bold; }
+.attention-gate-dismiss:hover { background-color: #96731a; }
+.attention-gate-later { background-color: #403d39; color: #fbf8f3; border-radius: 5px; padding: 10px 20px; font-size: 12px; font-weight: bold; }
+.attention-gate-later:hover { background-color: #54504a; }
+.attention-gate-row { spacing: 10px; }
+.attention-gate-problem { font-size: 13px; font-weight: bold; color: #ffb4a2; }
 .attention-gate-severe .attention-gate-dismiss { background-color: #cf4254; }
 .attention-gate-severe .attention-gate-dismiss:hover { background-color: #ea5365; }
 
-/* Agent cards identify the task first, with a distinct local destination. */
+/* Agent cards lead with the action, then the steps, then the place. */
 .attention-gate-agent .attention-gate-modal {
-    width: 504px;
+    width: 520px;
     background-color: #242220;
     border: 2px solid #dca84b;
     border-radius: 18px;
-    padding: 24px;
-    spacing: 18px;
+    padding: 22px 24px;
+    spacing: 16px;
 }
-.attention-gate-agent .modal-dialog-content-box { spacing: 12px; padding: 0; }
+.attention-gate-agent .modal-dialog-content-box { spacing: 12px; padding: 0; max-width: 520px; }
+.attention-gate-agent .modal-dialog-button-box { padding: 0; }
 .attention-gate-agent .attention-gate-header { spacing: 8px; }
 .attention-gate-agent .attention-gate-tag { font-size: 13px; color: #ffd886; }
+.attention-gate-age { font-size: 12px; color: #c9c5bf; }
+.attention-gate-shrink { background-color: transparent; color: #c9c5bf; border-radius: 8px; padding: 6px; }
+.attention-gate-shrink:hover, .attention-gate-shrink:focus { background-color: #403d39; color: #fffaf3; }
+.attention-gate-content { spacing: 12px; }
 .attention-gate-agent .attention-gate-title { font-size: 21px; color: #fffaf3; }
 .attention-gate-agent .attention-gate-body { font-size: 15px; color: #ede9e2; }
+.attention-gate-steps { spacing: 8px; }
+.attention-gate-step { spacing: 8px; }
+.attention-gate-number { font-size: 15px; font-weight: bold; color: #ffd886; min-width: 20px; }
 .attention-gate-place { spacing: 8px; color: #dfdbd4; padding: 10px 12px; background-color: #343230; border-radius: 8px; }
 .attention-gate-agent .attention-gate-source { color: #f1ede6; font-size: 13px; }
 .attention-gate-agent .attention-gate-footnote { color: #c9c5bf; font-size: 12px; }
-.attention-gate-agent .modal-dialog-button-box { padding: 0; }
-.attention-gate-agent .attention-gate-dismiss,
-.attention-gate-agent .attention-gate-open {
+.attention-gate-actions { spacing: 10px; }
+.attention-gate-quiet { spacing: 6px; }
+
+.attention-gate-agent .attention-gate-open,
+.attention-gate-agent .attention-gate-secondary {
     border-radius: 10px;
     font-weight: bold;
     font-size: 14px;
-    padding: 12px 16px;
+    padding: 11px 16px;
 }
-.attention-gate-agent .attention-gate-dismiss { background-color: #403d39; color: #fbf8f3; }
-.attention-gate-agent .attention-gate-dismiss:hover { background-color: #54504a; }
 .attention-gate-agent .attention-gate-open { background-color: #f8c65d; color: #251c0a; }
-.attention-gate-agent .attention-gate-open:hover { background-color: #ffd987; }
+.attention-gate-agent .attention-gate-open:hover { background-color: #ffd987; color: #251c0a; }
+.attention-gate-agent .attention-gate-secondary { background-color: #403d39; color: #fbf8f3; }
+.attention-gate-agent .attention-gate-secondary:hover { background-color: #54504a; }
+.attention-gate-agent .attention-gate-link {
+    background-color: transparent;
+    color: #e4dfd7;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: normal;
+    padding: 7px 10px;
+}
+.attention-gate-agent .attention-gate-link:hover { background-color: #343230; color: #fffaf3; }
+/* One clear ring for the keyboard, whatever the button. */
+.attention-gate-agent .attention-gate-open:focus { box-shadow: inset 0 0 0 3px #6b4a00; background-color: #ffd987; color: #251c0a; }
+.attention-gate-agent .attention-gate-secondary:focus,
+.attention-gate-agent .attention-gate-link:focus,
+.attention-gate-agent .attention-gate-shrink:focus { box-shadow: inset 0 0 0 2px #ffd886; }
+
+/* The corner reminder stays out of the way and never takes the keyboard. */
+.attention-gate-reminder {
+    width: 320px;
+    background-color: #242220;
+    border: 2px solid #dca84b;
+    border-radius: 14px;
+    padding: 14px 16px;
+    spacing: 10px;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
+    color: #ede9e2;
+}
+.attention-gate-reminder .attention-gate-tag { font-size: 12px; color: #ffd886; }
+.attention-gate-reminder .attention-gate-content { spacing: 8px; }
+.attention-gate-reminder .attention-gate-title { font-size: 15px; color: #fffaf3; }
+.attention-gate-reminder .attention-gate-steps { spacing: 5px; }
+.attention-gate-reminder .attention-gate-body, .attention-gate-reminder .attention-gate-number { font-size: 13px; }
+.attention-gate-reminder .attention-gate-row { spacing: 8px; }
+.attention-gate-small { background-color: #403d39; color: #fbf8f3; border-radius: 8px; padding: 8px 12px; font-size: 13px; font-weight: bold; }
+.attention-gate-small:hover { background-color: #54504a; }
+.attention-gate-strong { background-color: #f8c65d; color: #251c0a; }
+.attention-gate-strong:hover { background-color: #ffd987; }
+.attention-gate-others { spacing: 4px; }
+.attention-gate-more { background-color: #343230; color: #f1ede6; border-radius: 8px; padding: 7px 10px; font-size: 12px; }
+.attention-gate-more:hover { background-color: #403d39; }
