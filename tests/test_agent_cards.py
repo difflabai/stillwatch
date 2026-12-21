@@ -59,7 +59,7 @@ class Cards(unittest.TestCase):
     def test_labeled_step_is_first_and_session_metadata_stays_local(self):
         step = 'Connect the watch to its dock'
         ident, receipt, card = self.ping(action=step, task='Test device setup')
-        self.assertEqual(self.ping(action='Another label')[1], receipt)
+        self.assertEqual(self.ping()[1], receipt)
         self.assertEqual(len(history.active_cards(self.origin)), 1)
         matched = card.card(TARGET)
         self.assertEqual(matched['title'], step)

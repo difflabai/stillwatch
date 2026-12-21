@@ -141,6 +141,12 @@ credentials and private details out of the ping. Omit sensitive labels.
 If a label is rejected, retry without it.""", 'Keep prompts,\ncommands, and credentials out of the ping.')]
 
 
+def guidance_outdated(client):
+    path = guidance_path(client)
+    text = path.read_bytes().decode('utf-8') if path.exists() and not path.is_symlink() else ''
+    return guidance_text(client) not in text and any(block in text for block in previous_guidance(client))
+
+
 def guidance(client, action):
     """Explicit opt-in. Only add or remove our own unchanged instructions."""
     path = guidance_path(client)
@@ -237,7 +243,8 @@ def manage(action, clients, *, with_guidance=False):
             state = 'configured' if enabled else 'not configured'
             if with_guidance or action in ('remove', 'status'):
                 if guidance(client, action):
-                    state += ' with ping instructions'
+                    state += (' with older ping instructions. Run: stillwatch agents install --guidance ' + client
+                              if guidance_outdated(client) else ' with ping instructions')
             print(CLIENTS[client], state)
         except (OSError, ValueError):
             print(CLIENTS[client], 'configuration could not be safely updated. Check hooks and instructions.')

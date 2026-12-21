@@ -103,7 +103,7 @@ const context = {
     St: {BoxLayout: Actor, Icon: Actor, Label, Button: Actor, ScrollView: Actor,
         PolicyType: {}, ThemeContext: {get_for_stage: () => ({scale_factor: 1})}},
     Pango: {WrapMode: {WORD_CHAR: 1}, EllipsizeMode: {NONE: 0}, Alignment: {}},
-    Clutter: {Orientation: {}, ActorAlign: {}, RequestMode: {}, KEY_Escape: 'Esc', EventType: {KEY_PRESS: 1, BUTTON_PRESS: 2, TOUCH_BEGIN: 3},
+    Clutter: {Orientation: {}, ActorAlign: {}, RequestMode: {}, KEY_Escape: 'Esc', keysym_to_unicode: key => key.length === 1 ? key.charCodeAt(0) : 0, EventType: {KEY_PRESS: 1, BUTTON_PRESS: 2, TOUCH_BEGIN: 3},
         EVENT_STOP: true, EVENT_PROPAGATE: false},
     global: {display: {connect: () => 1, disconnect() {}}, create_app_launch_context: () => ({}),
         stage: {connect(_signal, painted) { this.painted = painted; return 1; }, disconnect() {}}},
@@ -224,7 +224,7 @@ for (const line of ['2 min ago', 'Checks stay off until then.', '1.', 'Turn it o
 assert.ok(shown().some(line => line.includes('Claude Code gets your answer.')));
 
 // Someone typing when the card appears does not press its buttons.
-const input = () => gate._dialog.handlers['captured-event'](null, {type: () => 1});
+const input = (key = 'a', type = 1) => gate._dialog.handlers['captured-event'](null, {type: () => type, get_key_symbol: () => key});
 assert.equal(input(), true, 'Input is ignored before the first frame');
 context.global.stage.painted();
 clock += 400000;
@@ -232,7 +232,10 @@ assert.equal(input(), true);
 clock += 400000;
 assert.equal(input(), true, 'Continued typing extends the pause');
 clock += 600000;
-assert.equal(input(), false);
+assert.equal(input('Enter'), false);
+assert.equal(input('h'), true);
+assert.equal(input(' '), true, 'A space inside typed text presses nothing');
+clock += 600000;
 
 const rebuilt = gate._dialog.buttons;
 show(full);
@@ -254,6 +257,9 @@ const find = (actor, label) => actor.label === label ? actor : actor.children.ma
 const click = label => find(gate._reminder, label).handlers.clicked();
 const question = {...full, id: 21, title: 'Which one?', agent: {...full.agent, link: '', steps: [], kind: 'question', options: ['Red', 'Blue']}};
 show(question);
+assert.equal(gate._dialog.isOpen, false, 'The page just opened stays in front');
+clock += 9_000_000;
+retry();
 assert.deepEqual(labels(), ['', 'Red', 'Blue', 'Open conversation', 'Done', 'Later', 'Can’t do this', 'Dismiss']);
 gate._dialog.press('');
 assert.ok(corner().includes('Which one?') && corner().includes('+1 more'));
@@ -265,8 +271,13 @@ gate._dialog.press('Open conversation');
 send('Opened', 20);
 assert.equal(gate._opening, null);
 assert.equal(gate._dialog.isOpen, false, 'The opened conversation keeps the keyboard');
+clock += 10_000_000;
 click('Done');
 assert.deepEqual(last(), {name: 'Action', payload: {id: 20, action: 'done'}});
+const answered = emitted.length;
+click('Done');
+assert.equal(emitted.length, answered, 'A double click does not answer the next request');
+clock += 600_000;
 assert.ok(!gate._queue.has(20));
 send('Withdraw', 20);
 assert.equal(gate._acted.size, 0);
@@ -307,6 +318,50 @@ show(full);
 gate._dialog.press('Open example.com');
 assert.equal(gate._dialog.isOpen, true);
 assert.ok(shown().includes('Couldn’t open the link.'));
+
+// Going off to do one request puts the others aside, not in the way.
+launchFails = false;
+clock += 10_000_000;
+gate._dialog.press('');
+show({...full, id: 30});
+show({...full, id: 31});
+gate._dialog.press('Open example.com');
+assert.equal(gate._dialog.isOpen, false, 'No other card covers the page');
+assert.equal(gate._shrunk.size, 3);
+send('Show', JSON.stringify({...JSON.parse(ask), id: 32}));
+assert.equal(gate._dialog.isOpen, false);
+clock += 9_000_000;
+retry();
+assert.equal(gate._dialog.isOpen, true, 'Other alerts follow after a moment');
+gate._dialog.press('Dismiss');
+send('Withdraw', 31);
+
+// The main button changing under the user's finger needs a new look.
+clock += 1_000_000;
+show({...full, id: 33}, {link: ''});
+context.global.stage.painted();
+clock += 1_000_000;
+assert.equal(input('Enter'), false);
+show({...full, id: 33}, {link: '', canOpen: false});
+assert.deepEqual(primary(), ['Done']);
+assert.equal(input(), true);
+context.global.stage.painted();
+for (let i = 0; i < 12; i++) {
+    clock += 400_000;
+    assert.equal(input(), true, 'Typing without a pause never answers');
+}
+assert.equal(input('Esc'), false);
+assert.equal(input('a', 2), false, 'Clicks are not blocked for long');
+show({...full, id: 33}, {link: ''});
+gate._dialog.press('Open conversation');
+send('Show', JSON.stringify({...card, id: 34, severity: 'severe'}));
+gate._dialog.press('Dismiss');
+assert.equal(gate._dialog.isOpen, false, 'A dismissed severe card closes while a conversation opens');
+send('Opened', 33);
+for (const id of [30, 33, 34])
+    send('Withdraw', id);
+clock += 10_000_000;
+click('Expand');
 
 // A reload or a locked screen keeps what the user moved to the corner.
 gate._dialog.press('');

@@ -55,7 +55,7 @@ NOT_PUBLIC = re.compile(
     r'|(?:^|\s)--?[a-z]|\$\(|`|\||&&', re.I)
 LINK = re.compile(
     r"https://((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,58}[a-z0-9]))"
-    r"(?:/[a-z0-9._~!$&'()*+,;=:@%/-]*)?", re.I)
+    r"(?:/[a-z0-9._~!$&'()*+,;=:@%/-]*)?", re.I | re.ASCII)
 DETAIL, STEP, MAX_STEPS, OPTION, MAX_OPTIONS = 240, 140, 5, 40, 4
 CHOICES = ('done', 'cannot', 'option')
 
@@ -207,8 +207,9 @@ def ping(db, policy, client, kind, *, session=None, action='', task='', detail='
             'JOIN notifications n ON n.id=e.notification WHERE r.scope=? AND n.attention_dismissed=0 '
             'AND e.device=? LIMIT 1', (scope, mesh.identity(db)[0])).fetchone()
         if row:
-            if not details or (row[2].split('\n')[1:] == _labels(kind, action, task)
-                               and row[3] and json.loads(row[3]) == details):
+            same = (row[2].split('\n')[1:] == _labels(kind, action, task)
+                    and json.loads(row[3] or 'null') == details)
+            if same or not (details or action or task):
                 return row[0]
             # The agent now asks for something else. Reusing this receipt
             # could hand it the answer to its previous question.

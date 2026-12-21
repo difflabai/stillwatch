@@ -26,6 +26,7 @@ const LINK = /^https:\/\/((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[
 // ignored until it has been quiet this long, but never beyond the limit.
 const QUIET_US = 500000;
 const QUIET_LIMIT_US = 3000000;
+const CALM_US = 8000000;
 
 const text = (value, limit) => typeof value === 'string' ? value.slice(0, limit) : '';
 const texts = (value, count, limit) => Array.isArray(value)
@@ -51,6 +52,9 @@ export class Gate {
         this._ages = {};
         this._retry = 0;
         this._painted = 0;
+        this._calmUntil = 0;
+        this._cornerShown = null;
+        this._cornerReady = 0;
         this._dialog = new ModalDialog.ModalDialog({styleClass: 'attention-gate-modal', destroyOnClose: false, shouldFadeIn: false, shouldFadeOut: false});
         this._dialog.connect('captured-event', (_dialog, event) => this._settle(event));
         this._dialog.connect('key-press-event', (_dialog, event) => this._scroll(event));
@@ -138,7 +142,7 @@ export class Gate {
                         if (this._opening?.id === ident)
                             this._finishOpen();
                         this._failed.delete(ident);
-                        this._shrink(ident);
+                        this._stepAside(ident);
                         return;
                     }
                     if (signal === 'Withdraw') {
@@ -333,7 +337,19 @@ export class Gate {
         this._render();
     }
 
+    /** The user is off to do this one, so nothing else may cover their screen. */
+    _stepAside(id) {
+        this._calmUntil = GLib.get_monotonic_time() + CALM_US;
+        for (const item of this._queue.values()) {
+            if (item.agent && item.id !== id)
+                this._shrunk.set(item.id, this._identity(item));
+        }
+        this._shrink(id);
+        this._render();
+    }
+
     _expand(id) {
+        this._calmUntil = 0;
         this._shrunk.delete(id);
         this._front = id;
         this._listing = false;
@@ -345,11 +361,12 @@ export class Gate {
             return;
         // Release the keyboard grab first so the browser can take focus.
         this._failed.delete(id);
-        this._shrink(id);
+        this._stepAside(id);
         const failed = () => {
             if (!this._queue?.has(id))
                 return;
             this._failed.set(id, 'link');
+            this._calmUntil = 0;
             this._expand(id);
         };
         try {
@@ -448,7 +465,14 @@ export class Gate {
         if (![Clutter.EventType.KEY_PRESS, Clutter.EventType.BUTTON_PRESS, Clutter.EventType.TOUCH_BEGIN].includes(event.type()))
             return Clutter.EVENT_PROPAGATE;
         const now = GLib.get_monotonic_time();
-        if (now >= this._quietUntil || now >= this._quietFrom + QUIET_LIMIT_US)
+        // Someone who types without a pause isn't answering this card. Clicks
+        // and Esc, which only puts the card aside, get through after a while.
+        const key = event.type() === Clutter.EventType.KEY_PRESS ? event.get_key_symbol() : 0;
+        const typing = key && key !== Clutter.KEY_Escape;
+        // A letter is meant for another window, and so is the Space after it.
+        if (key && Clutter.keysym_to_unicode(key) > 32)
+            this._quietUntil = Math.max(this._quietUntil, now + QUIET_US);
+        if (now >= this._quietUntil || (!typing && now >= this._quietFrom + QUIET_LIMIT_US))
             return Clutter.EVENT_PROPAGATE;
         this._quietUntil = now + QUIET_US;
         return Clutter.EVENT_STOP;
@@ -519,8 +543,16 @@ export class Gate {
         const rank = item => 2 * Number(item.severity === 'severe') + Number(item.id === this._front);
         const waiting = cards.filter(item => !this._isShrunk(item)).sort((a, b) => rank(b) - rank(a));
         const item = waiting[0];
-        if (this._opening && item?.severity !== 'severe')
+        if (this._opening && item?.severity !== 'severe') {
+            this._closeDialog();
             return;
+        }
+        // Give the page or conversation just opened a moment in front.
+        if (item && item.severity !== 'severe' && GLib.get_monotonic_time() < this._calmUntil) {
+            this._closeDialog();
+            this._retryOpen();
+            return;
+        }
         if (!item) {
             this._closeDialog();
             if (this._retry) {
@@ -561,9 +593,10 @@ export class Gate {
         const shown = {id: item.id, key, later: this._later};
         const primary = item.agent ? this._renderAgent(this._view(item), waiting.length - 1, shown)
             : this._renderPlain(item, severe, waiting.length);
+        shown.primary = this._buttons.find(({button}) => button === primary)?.name;
         const focus = (same && this._buttons.find(({name}) => name === focused)?.button) || primary;
         this._dialog.setInitialKeyFocus(focus);
-        if (!same)
+        if (!same || (shown.primary !== this._shown.primary && shown.later === this._shown.later))
             this._startQuiet();
         if (this._dialog.open()) {
             this._shown = shown;
@@ -710,17 +743,27 @@ export class Gate {
         reminder.destroy_all_children();
         if (!items.length || Main.sessionMode.isLocked) {
             reminder.hide();
+            this._cornerShown = null;
             return;
         }
         const order = [...this._shrunk.keys()];
         items.sort((a, b) => order.indexOf(b.id) - order.indexOf(a.id));
         const item = items.find(({id}) => id === this._corner) ?? items[0];
         const view = this._view(item);
+        // A second click meant for the previous request must not answer this one.
+        const showing = `${item.id} ${this._identity(item)}`;
+        if (this._cornerShown && this._cornerShown !== showing)
+            this._cornerReady = GLib.get_monotonic_time() + QUIET_US;
+        this._cornerShown = showing;
         const add = (row, label, style, action) => {
             // Not focusable: the corner must never take the keyboard.
             const button = this._wrap(new St.Button({label, style_class: style, x_expand: true, reactive: true}));
             button.connect('clicked', action);
             row.add_child(button);
+        };
+        const settled = action => () => {
+            if (GLib.get_monotonic_time() >= this._cornerReady)
+                action();
         };
         const header = this._header(`${view.who} needs you`);
         header.add_child(this._ageLabel('reminder', view.received));
@@ -736,9 +779,9 @@ export class Gate {
         const row = this._box('attention-gate-row');
         row.layout_manager.homogeneous = true;
         if (view.canReply)
-            add(row, 'Done', 'attention-gate-small attention-gate-strong', () => this._emitAction(view.id, 'done'));
+            add(row, 'Done', 'attention-gate-small attention-gate-strong', settled(() => this._emitAction(view.id, 'done')));
         else
-            add(row, 'Dismiss', 'attention-gate-small', () => this._dismiss(view.id));
+            add(row, 'Dismiss', 'attention-gate-small', settled(() => this._dismiss(view.id)));
         add(row, 'Expand', 'attention-gate-small', () => this._expand(view.id));
         reminder.add_child(row);
         const others = items.filter(other => other !== item);

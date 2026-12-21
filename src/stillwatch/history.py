@@ -50,9 +50,14 @@ def connect():
     db.commit()
     return db
 
+# An agent may still be waiting to read how its own ping ended. Count from when
+# that happened, since an old card can be answered long after it arrived.
+UNREAD = ("id IN (SELECT e.notification FROM mesh_events e JOIN agent_requests r ON r.event=e.event "
+          "WHERE r.scope IS NOT NULL AND r.hook=0 AND r.closed>=?)")
+
 def prune(db):
-    db.execute("DELETE FROM notifications WHERE received < ? AND NOT (decision IN ('immediate','immediate_local','immediate_delayed') AND attention_dismissed=0)", (time.time() - RETENTION,))
-    db.execute("DELETE FROM notifications WHERE id NOT IN (SELECT id FROM notifications ORDER BY id DESC LIMIT ?) AND NOT (decision IN ('immediate','immediate_local','immediate_delayed') AND attention_dismissed=0)", (MAX_ROWS,))
+    db.execute(f"DELETE FROM notifications WHERE received < ? AND NOT (decision IN ('immediate','immediate_local','immediate_delayed') AND attention_dismissed=0) AND NOT {UNREAD}", (time.time() - RETENTION,) * 2)
+    db.execute(f"DELETE FROM notifications WHERE id NOT IN (SELECT id FROM notifications ORDER BY id DESC LIMIT ?) AND NOT (decision IN ('immediate','immediate_local','immediate_delayed') AND attention_dismissed=0) AND NOT {UNREAD}", (MAX_ROWS, time.time() - RETENTION))
     db.execute('DELETE FROM attention_snoozes WHERE notification NOT IN (SELECT id FROM notifications)')
     db.execute('DELETE FROM attention_cooldowns WHERE last_alert < ?', (time.time() - RETENTION,))
     from . import mesh

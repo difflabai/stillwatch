@@ -290,6 +290,45 @@ class Commands(Base):
         self.assertEqual((status, line, err), (0, 'option: Blue: 2', ''))
         self.assertEqual(self.cli('resolve', receipt), (0, 'Ping closed.\noption: Blue: 2\n', ''))
 
+    def test_a_label_only_ping_is_a_new_question(self):
+        first = self.ping('question', action='Pick the button color', options=['Red', 'Blue'], reply=True)
+        self.assertEqual(self.ping('question'), first)
+        second = self.ping('question', action='Pick the region')
+        self.assertNotEqual(first, second)
+        self.assertEqual(agents.outcome(self.origin, first), 'resolved')
+        self.assertEqual(self.ping('question', action='Pick the region'), second)
+        third = self.ping('question', action='Pick the region', task='Deploy')
+        self.assertNotEqual(second, third)
+
+    def test_an_answer_to_an_old_card_survives_pruning(self):
+        for old in (True, False):
+            receipt = self.ping(session=str(old), **DETAILS, reply=True)
+            ident = self.ident(self.origin, receipt)
+            with self.origin:
+                if old:
+                    self.origin.execute('UPDATE notifications SET received=received-8*86400 WHERE id=?', (ident,))
+                self.origin.executemany("INSERT INTO notifications(received,app,title,body) VALUES (?,'a','b','c')",
+                                        [(time.time(),)] * (history.MAX_ROWS + 5))
+            self.assertTrue(agents.answer(self.origin, ident, 'done'))
+            history.prune(self.origin)
+            self.assertEqual(agents.outcome(self.origin, receipt), 'done')
+            with self.origin:
+                self.origin.execute('UPDATE agent_requests SET closed=closed-8*86400')
+            history.prune(self.origin)
+            self.assertIsNone(agents.outcome(self.origin, receipt))
+
+    def test_lookalike_hosts_are_not_links(self):
+        for link in ('https://g\u0131thub.com/login', 'https://\u017flack.com', 'http\u017f://example.com', 'https://\u212aube.com'):
+            self.assertEqual(agents.link_host(link), '')
+
+    def test_outdated_guidance_is_reported(self):
+        with patch.object(integrations, 'guidance_path', return_value=self.root / 'rules.md'):
+            for block in integrations.previous_guidance('claude'):
+                (self.root / 'rules.md').write_text('Mine.\n' + block)
+                self.assertTrue(integrations.guidance_outdated('claude'))
+                integrations.guidance('claude', 'install')
+                self.assertFalse(integrations.guidance_outdated('claude'))
+
     def test_cleared_history_ends_the_wait(self):
         receipt = self.ping(reply=True)
         with patch.object(agents, 'outcome', side_effect=['', None]), patch('time.sleep'):

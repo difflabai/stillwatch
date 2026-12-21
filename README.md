@@ -95,11 +95,11 @@ Codex needs `websockets>=15` in the Python environment running the recorder (the
 
 The other integrations take effect when the client loads its configuration. Start a new session if needed. `agents status` checks the files and policy. It cannot confirm a running client has loaded them. The hooks never approve, reject, or respond to a request.
 
-Agent cards show the next step, the source device and, when available, the project and pane. **Open conversation** appears when a compatible local Go Mode service can match a Codex request to one reachable session. Press **Enter** to go there. If the jump fails, the card stays available with directions. **Esc** dismisses the alert without answering the agent. You can still find dismissed requests in history with **Super+Shift+N**. Search for the supplied task, action, or short request ID. A live match also lets you search by conversation title, account or pane.
+Agent cards show the next step, the source device and, when available, the project and pane. **Open conversation** appears when a compatible local Go Mode service can match a Codex or Claude Code request to one reachable session. **Enter** presses the highlighted button. If a jump fails, the card stays available with directions. **Esc** keeps the request in the corner of the screen, as does opening its page. It stays there until you answer it, dismiss it, choose **Later**, or the agent withdraws it. You can still find closed requests in history with **Super+Shift+N**. Search for the supplied task, action, or short request ID. A live match also lets you search by conversation title, account or pane.
 
 ![A fictional Cursor card asks the user to turn on a nightly backup, lists three steps and offers a link button and Done](docs/screenshots/agent-request.png)
 
-GNOME can keep an older copy of the extension loaded until your next sign-in. A Dismiss-only card can still show the Go Mode keyboard route. The updated history window works immediately. See [agent privacy](docs/privacy.md#optional-agent-inputs).
+GNOME can keep an older copy of the extension loaded until your next sign-in. Until then, agent requests open in a Stillwatch window with the same buttons. After upgrading, run `stillwatch agents status` to see whether an agent still has older ping instructions. See [agent privacy](docs/privacy.md#optional-agent-inputs).
 
 ### Ask for attention from a remote agent
 

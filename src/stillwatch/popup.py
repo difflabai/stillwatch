@@ -34,7 +34,6 @@ class Attention(Adw.Application):
         self.destinations = agent_cards.Destinations(self.render)
         self.requests = {}
         self.cards = {}
-        self.went = set()
         self.arriving = False
         self.ready_at = 0
         self.transferring = False
@@ -110,6 +109,9 @@ class Attention(Adw.Application):
             page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_start=18, margin_end=18, margin_top=6, margin_bottom=16)
             self.list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
             page.append(self.list)
+            clicks = Gtk.GestureClick(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+            clicks.connect('pressed', self.pressed)
+            self.list.add_controller(clicks)
             self.closing = Gtk.Label(label='Close this window to see agent requests again in 15 minutes.', wrap=True, justify=Gtk.Justification.CENTER, visible=False)
             self.closing.add_css_class('attention-closing')
             page.append(self.closing)
@@ -154,15 +156,39 @@ class Attention(Adw.Application):
     def activated(self, *_):
         if self.arriving and self.window.is_active():
             self.arriving = False
-            self.ready_at = time.monotonic() + SETTLE
+            self.settle()
+
+    def settle(self):
+        """Ignore input meant for whatever was here a moment ago."""
+        self.ready_at = time.monotonic() + SETTLE
+
+    def unsettled(self):
+        if time.monotonic() >= self.ready_at:
+            return False
+        self.settle()  # Still typing or clicking. Wait for a pause.
+        return True
 
     def key_pressed(self, _controller, keyval, _keycode, _state):
-        return (keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_ISO_Enter, Gdk.KEY_space)
-                and time.monotonic() < self.ready_at)
+        if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_ISO_Enter, Gdk.KEY_space):
+            return self.unsettled()
+        if Gdk.keyval_to_unicode(keyval) > 32:
+            self.settle()  # Text meant for another window. The next Space is part of it.
+        return False
+
+    def pressed(self, gesture, *_):
+        if self.unsettled():
+            gesture.set_state(Gtk.EventSequenceState.CLAIMED)
 
     def focus_first(self):
         if self.current:
             self.cards[self.current[0]].focus()
+
+    def leading(self):
+        """The top card and its main button. A new one needs a moment to be read."""
+        if not self.current:
+            return None
+        card = self.cards[self.current[0]]
+        return self.current[0], next((role for role, button in card.buttons.items() if button is card.primary), '')
 
     def demo_row(self):
         if SEVERE_DEMO:
@@ -187,13 +213,14 @@ class Attention(Adw.Application):
             rows.sort(key=lambda row: (row[4] != 'severe', order.get(row[0], len(order))))
         focused = next(((ident, card.focused()) for ident, card in self.cards.items() if card.focused()), None)
         changed = [row[0] for row in rows] != self.current
+        before = self.leading()
         self.current = [row[0] for row in rows]
         old, self.cards = self.cards, {}
         for row in rows:
             ident, *_ = row
             request = self.requests.get(ident)
             item = self.destinations.card(request) if request else None
-            key = (row, item, ident in self.went)
+            key = (row, item)
             card = old.get(ident)
             if not card or card.key != key:
                 changed = True
@@ -223,6 +250,8 @@ class Attention(Adw.Application):
             elif card is not before:
                 # Follow the main button if it changed, else stay on the same one.
                 card.focus('' if before.buttons.get(role) is before.primary else role)
+        if before and self.leading() != before:
+            self.settle()
         if changed and self.window.get_mapped() and not self.window.is_maximized():
             self.window.set_default_size(self.window.get_width(), -1)
 
@@ -242,10 +271,7 @@ class Attention(Adw.Application):
         """The page or the conversation is in front. Keep a request that takes an answer."""
         if DEMO or ident not in self.current or request != agent_cards.read(self.db, ident):
             return
-        if request.can_reply:
-            self.went.add(ident)
-            self.render()
-        elif role == 'open':
+        if role == 'open' and not request.can_reply:
             self.act(ident, 'dismiss')
 
     def close_requested(self, *_):
@@ -290,7 +316,7 @@ class Card(Gtk.Box):
             self.agent = AgentCard(
                 app.destinations, request, item, lambda action, value: app.act(ident, action, value),
                 lambda role: app.opened(ident, request, role), prefix='Example  ·  ' if DEMO else '',
-                went=ident in app.went, screen_height=app.height)
+                screen_height=app.height)
             for name, value in frame.items():
                 self.agent.set_property(name, value)
             self.append(self.agent)

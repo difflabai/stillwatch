@@ -288,6 +288,7 @@ export default class CardCheck extends Extension {
         await this.click(this.corner('+1 more'));
         await this.shot('07-two-requests');
         await this.click(this.corner(full.title));
+        await wait(600);
         await this.click(this.corner('Done'));
         await this.expect('Action', {id: 1, action: 'done'});
         await this.withdraw(1);

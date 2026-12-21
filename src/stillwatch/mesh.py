@@ -40,9 +40,9 @@ def initialize(db):
     # that this is a pending request, never the agent's session identifier.
     db.execute('CREATE TABLE IF NOT EXISTS agent_requests (event TEXT PRIMARY KEY, scope TEXT)')
     columns = {row[1] for row in db.execute('PRAGMA table_info(agent_requests)')}
-    # hook and resolved are local. Only extra and answer hold shared data.
+    # hook, resolved and closed are local. Only extra and answer hold shared data.
     for name, declaration in {'extra': 'TEXT', 'answer': 'TEXT', 'hook': 'INTEGER NOT NULL DEFAULT 0',
-                              'resolved': 'INTEGER NOT NULL DEFAULT 0'}.items():
+                              'resolved': 'INTEGER NOT NULL DEFAULT 0', 'closed': 'REAL'}.items():
         if name not in columns:
             db.execute(f'ALTER TABLE agent_requests ADD COLUMN {name} {declaration}')
     db.execute('CREATE TABLE IF NOT EXISTS mesh_operations (seq INTEGER PRIMARY KEY AUTOINCREMENT, operation TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL)')
@@ -152,6 +152,8 @@ def _dismiss(db, events):
         if row:
             db.execute('UPDATE notifications SET attention_dismissed=1 WHERE id=?',(row[0],))
             db.execute('INSERT OR IGNORE INTO mesh_tombstones SELECT event FROM mesh_events WHERE notification=?',(row[0],))
+            db.execute('UPDATE agent_requests SET closed=? WHERE closed IS NULL AND event IN '
+                       '(SELECT event FROM mesh_events WHERE notification=?)', (time.time(), row[0]))
 
 def store_response(db, response):
     """Keep the first answer that fits its request. Everything else is ignored."""

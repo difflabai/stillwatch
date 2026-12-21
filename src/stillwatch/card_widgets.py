@@ -85,11 +85,11 @@ class AgentCard(Gtk.Box):
 
     act(action, value) handles done, cannot, option, snooze and dismiss, and
     returns whether it was saved. opened(role) runs once the user reaches the
-    link's page or the conversation. went says that already happened.
+    link's page or the conversation.
     """
 
     def __init__(self, destinations, request, item, act, opened, *, prefix='', clock='', outcome='',
-                 pending=True, later=True, went=False, screen_height=0):
+                 pending=True, later=True, screen_height=0):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         self.add_css_class('agent-card')
         self.agent = agent = item['agent']
@@ -167,7 +167,7 @@ class AgentCard(Gtk.Box):
         self.problem = label('', 'agent-problem', visible=False, selectable=True, can_focus=False)
         self.problem.connect('notify::label', lambda widget, _: widget.set_visible(bool(widget.get_label())))
         self.append(self.problem)
-        self._actions(destinations, request, pending, later, went)
+        self._actions(destinations, request, pending, later)
 
     @staticmethod
     def _text(text, *classes, **properties):
@@ -199,7 +199,7 @@ class AgentCard(Gtk.Box):
         self.buttons[role] = button
         return button
 
-    def _actions(self, destinations, request, pending, later, went):
+    def _actions(self, destinations, request, pending, later):
         agent = self.agent
         replies = agent['canReply'] and pending
         # In order of how directly each one finishes the request.
@@ -215,9 +215,7 @@ class AgentCard(Gtk.Box):
         if agent['canOpen']:
             ways.append(self._register('open', destinations.gtk_button(request, self.problem, self.opened)))
         if replies:
-            done = self._button('done', 'Done', lambda: self._do('done'))
-            # Back from the page or the conversation, this is what's left.
-            ways.insert(0 if went and not choices else len(ways), done)
+            ways.append(self._button('done', 'Done', lambda: self._do('done')))
         quiet_dismiss = bool(ways or choices)
         if pending and not quiet_dismiss:
             ways.append(self._button('dismiss', 'Dismiss', lambda: self._do('dismiss')))

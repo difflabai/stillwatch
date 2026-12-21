@@ -240,6 +240,11 @@ StartupNotify=true
     if enable_ai:
         activate_ai()
     print('Installed Stillwatch. Open it from your app launcher or run stillwatch view.')
+    from .integrations import CLIENTS, guidance_outdated
+    outdated = [client for client in CLIENTS if guidance_outdated(client)]
+    if outdated:
+        print('Some agents have older ping instructions. Update them with: '
+              'stillwatch agents install --guidance ' + ' '.join(outdated))
     if reloadable and _reload_extension():
         print('Reloaded the GNOME extension. You don’t need to sign out.')
     elif reloadable or config().get('enabled') or config().get('present_attention'):

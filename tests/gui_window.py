@@ -146,6 +146,12 @@ def inner(captures):
         assert not (base / 'opened').exists() and agents.outcome(db, receipt) == ''
         capture('desktop-window')
 
+        for key in b'hello there friend':
+            probe('Key', '(u)', key)
+            time.sleep(0.12)
+        assert not (base / 'opened').exists(), 'Typing pressed a button'
+        time.sleep(0.9)
+
         # Enter opens the page. The request stays until the user answers it.
         probe('Key', '(u)', ENTER)
         wait_for(lambda: (base / 'opened').exists(), 'The page did not open')
@@ -165,10 +171,14 @@ def inner(captures):
         assert focused()['height'] <= 800
         capture('desktop-two-requests')
 
-        # With the page visited, Enter now means Done, for the first card only.
-        probe('Key', '(u)', ENTER)
+        # The link keeps its place, so repeating Enter can't answer. Done is one Tab away.
+        probe('Key', '(u)', TAB)
+        time.sleep(0.2)
+        probe('Key', '(u)', SPACE)
         wait_for(lambda: agents.outcome(db, receipt) == 'done', 'Done was not saved')
+        probe('Key', '(u)', ENTER)
         assert agents.outcome(db, second) == ''
+        time.sleep(0.9)
         # Equal choices have no default. Tab reaches the first one.
         probe('Key', '(u)', ENTER)
         time.sleep(0.5)
