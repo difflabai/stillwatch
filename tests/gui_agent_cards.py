@@ -5,6 +5,7 @@ The fake focus result below cannot visit a real session.
 """
 import os
 from pathlib import Path
+import sqlite3
 import sys
 import tempfile
 import time
@@ -129,6 +130,81 @@ with tempfile.TemporaryDirectory(prefix='stillwatch-gui-cards-') as tmp:
     with patch.object(go_mode, 'targets', side_effect=lambda refs: {ref: target.copy()} if ref in refs else {}), \
          patch.object(go_mode, 'visit', return_value=True) as visit, patch.object(Adw.Application, 'run', reroute):
         popup.run()
+
+    # The remaining actions, first in the window and then in history.
+    for (ident, *_) in history.active_cards(db):
+        mesh.dismiss(db, ident)
+
+    def press(app, name):
+        next(w for w in widgets(app.list) if isinstance(w, Gtk.Button) and w.get_label() == name).emit('clicked')
+
+    def ask(session, **details):
+        with patch('os.getcwd', return_value='/example/fixture'), patch.dict(os.environ, TMUX_PANE=''):
+            receipt = agents.ping(db, {'enabled': True}, 'grok', 'question', session=session, reply=True, **details)
+        return receipt, db.execute('SELECT notification FROM mesh_events WHERE event=?', (receipt,)).fetchone()[0]
+
+    plants, plants_id = ask('plants', action='Choose a plant', options=['Basil', 'Mint'])
+    paint, paint_id = ask('paint', action='Paint the fence')
+    shed, shed_id = ask('shed', action='Tidy the shed')
+    with db:
+        db.execute('UPDATE notifications SET received=received-3600*3 WHERE id=?', (shed_id,))
+
+    def act(app, *_):
+        app.set_application_id('io.github.difflabai.Stillwatch.Third')
+        app.register(None)
+        app.activate()
+        assert app.current == [shed_id, paint_id, plants_id]
+        assert '3 hours ago' in label_text(app) and 'didn’t include the steps' in label_text(app)
+
+        # The clock moves on without a new card or a change of focus.
+        card = app.cards[shed_id]
+        card.buttons['cannot'].grab_focus()
+        assert card.focused() == 'cannot'
+        with patch('time.time', return_value=time.time() + 3600):
+            app.sync()
+        assert app.cards[shed_id] is card and card.focused() == 'cannot'
+        assert '4 hours ago' in label_text(app)
+
+        # A new request goes below, so nothing moves under the pointer.
+        late, late_id = ask('late', action='Lock the gate')
+        app.sync()
+        assert app.current == [shed_id, paint_id, plants_id, late_id] and app.cards[shed_id] is card
+
+        press(app, 'Can’t do this')
+        assert agents.outcome(db, shed) == 'cannot' and app.current[0] == paint_id
+        with patch('stillwatch.agents.answer', side_effect=sqlite3.OperationalError):
+            press(app, 'Done')
+        assert 'wasn’t saved' in label_text(app) and agents.outcome(db, paint) == ''
+        app.cards[paint_id].agent.activate_action('card.later', GLib.Variant('i', 60))
+        assert paint_id not in app.current and 3500 < history.snoozes(db)[paint_id] - time.time() < 3601
+        assert agents.outcome(db, paint) == ''
+
+        # Closing the window puts the rest off without answering or dismissing.
+        app.close_requested()
+        assert not history.active_cards(db) and agents.outcome(db, plants) == agents.outcome(db, late) == ''
+        assert 800 < history.snoozes(db)[late_id] - time.time() < 901
+        app.window.destroy()
+        return 0
+
+    def review(app, *_):
+        app.set_application_id('io.github.difflabai.Stillwatch.Fourth')
+        app.register(None)
+        app.activate()
+        text = label_text(app)
+        assert 'You answered: Can’t do this' in text and text.count('Back at ') == 3
+        press(app, 'Mint')
+        assert agents.outcome(db, plants) == 'option: Mint' and 'You answered: Mint' in label_text(app)
+        agents.resolve(db, paint)
+        app.render()
+        assert 'Closed by Grok Build' in label_text(app)
+        app.window.destroy()
+        return 0
+
+    with patch.object(go_mode, 'targets', return_value={}):
+        with patch.object(Adw.Application, 'run', act):
+            popup.run()
+        with patch.object(Adw.Application, 'run', review):
+            history.viewer()
     db.close()
 
-print('GTK fallback, failed and verified navigation, and dismissed history passed.')
+print('GTK fallback, navigation, answers, Later, closing and history outcomes passed.')

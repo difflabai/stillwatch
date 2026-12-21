@@ -128,6 +128,37 @@ def _parse(event, device, app, title, body, extra, received):
                    tuple(details.get('options', ())), details.get('reply', False), int(received))
 
 
+def age(received, now):
+    minutes = int((now - received) // 60)
+    if minutes < 1:
+        return 'Just now'
+    if minutes < 60:
+        return f'{minutes} min ago'
+    count, unit = (minutes // 60, 'hour') if minutes < 1440 else (minutes // 1440, 'day')
+    return f'{count} {unit}{"" if count == 1 else "s"} ago'
+
+
+def outcomes(db, idents):
+    """How each finished request ended, in words for its history card."""
+    result = {}
+    for ident in idents:
+        row = db.execute('SELECT r.extra,r.answer,r.resolved,n.app FROM mesh_events e '
+                         'JOIN agent_requests r ON r.event=e.event JOIN notifications n ON n.id=e.notification '
+                         'WHERE n.id=? AND n.attention_dismissed=1 ORDER BY r.answer IS NULL,e.rowid LIMIT 1',
+                         (ident,)).fetchone()
+        if not row:
+            continue
+        details, answer = json.loads(row[0] or '{}'), json.loads(row[1] or 'null')
+        if answer:
+            result[ident] = 'You answered: ' + (details['options'][answer['option']] if answer['choice'] == 'option'
+                                                else {'done': 'Done', 'cannot': 'Can’t do this'}[answer['choice']])
+        elif row[2]:
+            result[ident] = f'Closed by {row[3]}'
+        elif details.get('reply'):
+            result[ident] = 'Closed without an answer'
+    return result
+
+
 class Destinations:
     """Batch lookups for the current page or a search of retained requests."""
 
@@ -193,14 +224,14 @@ class Destinations:
         """Show a manual route on failure. Never consume a failed visit."""
         from gi.repository import Gtk
         button = Gtk.Button(label='Open conversation')
-        button.add_css_class('suggested-action')
         shortcut = self.card(request)['agent']['shortcut']
 
         def finished(ok):
             button.set_sensitive(True)
             button.set_label('Open conversation')
             if ok:
-                opened()
+                status.set_text('')
+                opened('open')
             else:
                 status.set_text('Couldn’t open the conversation. ' + shortcut)
 

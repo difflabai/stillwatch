@@ -428,6 +428,7 @@ def viewer(smoke=False):
     gi.require_version('Gtk', '4.0')
     gi.require_version('Adw', '1')
     from gi.repository import Adw, Gio, GLib, Gtk, Pango
+    from .card_widgets import AgentCard, install_style, later_menu, save
     Gtk.Window.set_default_icon_name('io.github.difflabai.Stillwatch')
     Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
 
@@ -447,9 +448,7 @@ def viewer(smoke=False):
                 return
             prune(self.db)
             self.window = Adw.ApplicationWindow(application=self, title='Stillwatch', default_width=720, default_height=780)
-            from gi.repository import Gdk
-            provider = Gtk.CssProvider()
-            provider.load_from_string('''
+            install_style('''
                 .history-root { background-color: #171b22; color: #e9edf3; }
                 .history-root .card { background-color: #242a33; color: #e9edf3; }
                 .history-root entry { background-color: #242a33; color: #e9edf3; }
@@ -465,8 +464,8 @@ def viewer(smoke=False):
                 .tag-meeting { color: #ffdb85; }
                 .tag-other { color: #ffb899; }
                 .tag-severe { color: #ff8b80; }
+                .history-later { color: #ffdb85; }
             ''')
-            Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
             toolbar = Adw.ToolbarView()
             toolbar.add_css_class('history-root')
             self.window.set_content(toolbar)
@@ -521,7 +520,7 @@ def viewer(smoke=False):
             self.version = self.db.execute('PRAGMA data_version').fetchone()[0]
             def sync_history():
                 version = self.db.execute('PRAGMA data_version').fetchone()[0]
-                if version != self.version:
+                if version != self.version or self.snoozed.keys() != snoozes(self.db).keys():
                     self.version = version
                     self.render()
                 else:
@@ -573,10 +572,13 @@ def viewer(smoke=False):
             self.requests = requests
             self.destinations.update(requests.values())
             cards = {row[0]: self.destinations.card(req) for row in rows if (req := requests.get(row[0]))}
+            self.snoozed = snoozes(self.db)
+            back = {row[0]: self.snoozed[row[0]] for row in rows if row[0] in self.snoozed and not row[7]}
+            outcomes = agent_cards.outcomes(self.db, cards)
             today = dt.date.today()
             # Sync cursors and other metadata also change SQLite's data_version.
             # Only rebuild GTK cards when the visible notifications change.
-            snapshot = (rows, labels_by_id, cards, len(matches), self.page, today)
+            snapshot = (rows, labels_by_id, cards, back, outcomes, len(matches), self.page, today)
             if snapshot == self.snapshot:
                 return
             self.snapshot = snapshot
@@ -619,16 +621,27 @@ def viewer(smoke=False):
                     card.add_css_class('history-' + ('severe' if severity == 'severe' else category))
                 inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_start=14, margin_end=14, margin_top=12, margin_bottom=12)
                 card.append(inner)
+                due = ''
+                if ident in back:
+                    until = dt.datetime.fromtimestamp(back[ident])
+                    due = 'Back at ' + until.strftime('%H:%M')
+                can_wait = decision in ('immediate', 'immediate_local') and severity != 'severe'
+                def act(action, value=None, item=ident):
+                    return self.act(item, action, value)
+                if ident in cards:
+                    def opened(role, item=ident, request=requests[ident], pending=pending_attention):
+                        # The agent still expects an answer to a request that takes one.
+                        if (role == 'open' and pending and not request.can_reply
+                                and request == agent_cards.read(self.db, item)):
+                            self.act(item, 'dismiss')
+                    inner.append(AgentCard(self.destinations, requests[ident], cards[ident], act, opened,
+                                           clock=when.strftime('%H:%M'), outcome=due or outcomes.get(ident, ''),
+                                           pending=pending_attention, later=can_wait))
+                    self.list.append(card)
+                    continue
                 info = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
                 labels = labels_by_id[ident]
                 source_text = app + (' · ' + ' / '.join(labels) if labels else '')
-                agent = cards.get(ident)
-                if agent:
-                    source_text, title = agent['app'], agent['title']
-                    info_agent = agent['agent']
-                    body = info_agent['detail']
-                    if info_agent['shortcut'] and not info_agent['canOpen']:
-                        body += '\n' + info_agent['shortcut']
                 app_label = Gtk.Label(label=source_text, xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END)
                 app_label.set_tooltip_text(source_text)
                 app_label.add_css_class('accent')
@@ -637,7 +650,7 @@ def viewer(smoke=False):
                 clock.add_css_class('dim-label')
                 info.append(clock)
                 inner.append(info)
-                if important and not agent:
+                if important:
                     names = {'downtime': 'Downtime', 'slack': 'Chat ping', 'agent': 'Agent needs you', 'meeting': 'Meeting', 'other': 'Important'}
                     prefix = 'DROP EVERYTHING · ' if severity == 'severe' else ('NEEDS ATTENTION · ' if pending_attention else 'IMPORTANT · ')
                     tag = Gtk.Label(label=prefix + names.get(category, 'Important'), xalign=0)
@@ -662,26 +675,28 @@ def viewer(smoke=False):
                 if body:
                     text = Gtk.Label(label=body, xalign=0, wrap=True, selectable=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
                     inner.append(text)
-                controls = Gtk.Box(spacing=10, halign=Gtk.Align.START)
-                if agent and agent['agent']['canOpen']:
-                    def opened(item=ident, request=requests[ident], pending=pending_attention):
-                        if pending and request == agent_cards.read(self.db, item):
-                            mesh.dismiss(self.db, item)
-                            self.render()
-                    controls.append(self.destinations.gtk_button(requests[ident], text, opened))
+                if due:
+                    waiting = Gtk.Label(label=due, xalign=0)
+                    waiting.add_css_class('history-later')
+                    inner.append(waiting)
                 if pending_attention:
+                    controls = Gtk.Box(spacing=10, halign=Gtk.Align.START)
                     dismiss_button = Gtk.Button(label='Mark handled', halign=Gtk.Align.START)
-                    def handled(_, item=ident):
-                        mesh.dismiss(self.db, item)
-                        self.render()
-                    dismiss_button.connect('clicked', handled)
+                    dismiss_button.connect('clicked', lambda _, act=act: act('dismiss'))
                     controls.append(dismiss_button)
-                if controls.get_first_child():
+                    if can_wait:
+                        controls.append(later_menu(card, lambda minutes, act=act: act('snooze', minutes)))
                     inner.append(controls)
                 self.list.append(card)
             count = (f'{start + 1}–{start + len(rows)} of {len(matches)} notifications'
                      if len(matches) > PAGE_SIZE else f'{len(matches)} notifications')
             self.status.set_text(f'{count} · Saved on this computer · Seven-day history')
+
+        def act(self, ident, action, value=None):
+            saved = save(self.db, ident, action, value)
+            if saved:
+                self.render()
+            return saved
 
         def clear(self, *_):
             dialog = Adw.AlertDialog(heading='Clear notification history?', body='This marks shared events handled on paired devices and removes the history saved on this computer.')

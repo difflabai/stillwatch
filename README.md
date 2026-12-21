@@ -24,7 +24,7 @@ An agent waiting for a sudo step gets amber. A serious active outage gets red. N
 
 | Needs your attention | Drop everything |
 | --- | --- |
-| ![Amber fictional sudo request](docs/screenshots/attention.png) | ![Red fictional production outage](docs/screenshots/severe.png) |
+| ![Amber fictional request with numbered steps, a link button, Done, Later and Can’t do this](docs/screenshots/attention.png) | ![Red fictional production outage](docs/screenshots/severe.png) |
 
 These are actual GTK previews rendered with fictional data. Once the GNOME extension loads, attention alerts become desktop-wide system modals with a dimmed background and keyboard/input grab. The screenshots never capture other applications or a real notification database.
 
@@ -97,7 +97,7 @@ The other integrations take effect when the client loads its configuration. Star
 
 Agent cards show the next step, the source device and, when available, the project and pane. **Open conversation** appears when a compatible local Go Mode service can match a Codex request to one reachable session. Press **Enter** to go there. If the jump fails, the card stays available with directions. **Esc** dismisses the alert without answering the agent. You can still find dismissed requests in history with **Super+Shift+N**. Search for the supplied task, action, or short request ID. A live match also lets you search by conversation title, account or pane.
 
-![A fictional Codex card asks the user to connect a watch to its dock, names the task and offers Open conversation](docs/screenshots/agent-request.png)
+![A fictional Cursor card asks the user to turn on a nightly backup, lists three steps and offers a link button and Done](docs/screenshots/agent-request.png)
 
 GNOME can keep an older copy of the extension loaded until your next sign-in. A Dismiss-only card can still show the Go Mode keyboard route. The updated history window works immediately. See [agent privacy](docs/privacy.md#optional-agent-inputs).
 
@@ -259,6 +259,7 @@ dbus-run-session -- /usr/bin/python3 tests/gui_constructor.py
 dbus-run-session -- /usr/bin/python3 tests/bus_recorder.py
 dbus-run-session -- /usr/bin/python3 tests/gui_history.py
 dbus-run-session -- /usr/bin/python3 tests/gui_agent_cards.py
+/usr/bin/python3 tests/gui_window.py
 PYTHONPATH=src python3 scripts/screenshots.py
 python3 -m build
 ```
