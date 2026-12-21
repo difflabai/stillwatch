@@ -300,6 +300,8 @@ def recorder():
         "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.gtk.Notifications'",
     ], 0))
     print('Notification archive ready; seven-day retention, maximum 1000 entries.', flush=True)
+    from . import claude_status
+    claude_status.start()
     if policy.get('codex_status'):
         from . import codex_status
         codex_connected = codex_status.start(policy)
