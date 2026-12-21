@@ -84,8 +84,7 @@ with tempfile.TemporaryDirectory(prefix='stillwatch-gui-cards-') as tmp:
             button(app).emit('clicked')
             wait_for(lambda: button(app) is not None)
             assert db.execute('SELECT count(*) FROM mesh_tombstones').fetchone() == (1,)
-        app.window.close()
-        app.db.close()
+        app.window.close()  # Its timers may still run, so leave its database open.
         return 0
 
     with patch.object(go_mode, 'targets', side_effect=lambda refs: {ref: target.copy()} if ref in refs else {}), \
@@ -96,6 +95,40 @@ with tempfile.TemporaryDirectory(prefix='stillwatch-gui-cards-') as tmp:
         assert visit.call_count == 3
         for call in visit.call_args_list:
             assert call.args == (ref, target['id'])
+
+    # Visiting a request that takes a reply leaves it open. Beside an older
+    # extension the window holds agent cards only, and it hands over to a new one.
+    with patch('os.getcwd', return_value='/example/fixture'), patch.dict(os.environ, TMUX_PANE=''):
+        receipt = agents.ping(db, {'enabled': True}, 'claude', 'manual', session='fixture-session',
+                              action='Label the shelf', steps=['Print the label'], reply=True)
+    ref = agents.digest(receipt)[:32]
+    history.record(db, 'wezterm', 'Question: choose a target', 'Fictional', {'enabled': True})
+
+    def reroute(app, *_):
+        app.set_application_id('io.github.difflabai.Stillwatch.Second')  # The first is still on this bus.
+        app.register(None)
+        app.activate()
+        wait_for(lambda: button(app) is not None)
+        assert len(app.current) == 2
+        app.owned[popup.GATE] = True
+        app.reroute()
+        assert 'Label the shelf' in label_text(app) and 'choose a target' not in label_text(app)
+        wait_for(lambda: button(app) is not None)
+        button(app).emit('clicked')
+        wait_for(lambda: button(app) and button(app).get_sensitive())
+        assert visit.call_count == 1 and agents.outcome(db, receipt) == ''
+        app.owned[popup.CARDS] = True
+        with patch.object(app, 'quit') as left:
+            app.reroute()
+            left.assert_called_once()
+        app.close_requested()
+        assert len(history.active_cards(db)) == 2, 'Handing over dismissed a card'
+        app.window.destroy()
+        return 0
+
+    with patch.object(go_mode, 'targets', side_effect=lambda refs: {ref: target.copy()} if ref in refs else {}), \
+         patch.object(go_mode, 'visit', return_value=True) as visit, patch.object(Adw.Application, 'run', reroute):
+        popup.run()
     db.close()
 
 print('GTK fallback, failed and verified navigation, and dismissed history passed.')

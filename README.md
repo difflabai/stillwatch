@@ -115,16 +115,46 @@ The optional `--guidance` flag adds a marked section to each selected client's u
 An agent with shell access can also use these commands directly. Run both on the machine where it is working.
 
 ```sh
-receipt=$(stillwatch ping codex manual --action "Connect the watch to its dock" --task "Set up the watch app")
-# Once the user has completed the step
-stillwatch resolve "$receipt"
+stillwatch ping codex manual --wait \
+  --action "Connect the watch to its dock" --task "Set up the watch app" \
+  --detail "The app can't be tested until the watch is charging." \
+  --step "Put the watch on its dock" --step "Unlock the watch" \
+  --link "https://example.com/watch-setup"
 ```
 
-Use `approval`, `question`, `decision`, `sign-in`, or `manual` for the reason. The command accepts the five client names above, plus `chatgpt`, `grok-bot`, and `other`. If multiple headless sessions share a directory and lack session or pane identifiers, give each a separate, non-sensitive `--session` label. Repeated pings with the same client, session, and reason share a card while it is open.
+The first line is a receipt. `--wait` keeps the command running until you respond, then prints one more line:
 
-Both labels are optional. Give one concrete next step in `--action` (up to 96 characters) and a short name in `--task` (up to 64). These labels appear on paired devices. Leave out commands, links, codes, credentials and private details. If the labels are sensitive or rejected, omit them. The card will explain where to find the request.
+| Output | Meaning |
+| --- | --- |
+| `done` | You say the step is finished. The agent should check. |
+| `cannot` | You can't do it. The agent should find another way or explain. |
+| `option: TEXT` | You picked one of the choices |
+| `dismissed` | The alert was closed without an answer |
+| `resolved` | The agent withdrew the ping or replaced it with a new one |
+| `timeout` | `--timeout SECONDS` ran out first. The card stays open. Exit status 3. |
+
+An answer only reports what you clicked. It never grants approval or permission. Approval requests have no reply buttons; decide those in the agent's own window.
+
+Without `--wait`, the card can't send an answer. Use `stillwatch wait RECEIPT` to pick up waiting again after a timeout. `stillwatch resolve RECEIPT` closes the card when the request no longer matters, and prints the answer if there was one.
+
+Use `approval`, `question`, `decision`, `sign-in`, or `manual` for the reason. The command accepts the five client names above, plus `chatgpt`, `grok-bot`, and `other`. If multiple headless sessions share a directory and lack session or pane identifiers, give each a separate, non-sensitive `--session` label. Repeated pings with the same client, session, and reason share a card while it is open. A ping with different details replaces it, and the earlier `--wait` ends with `resolved`.
+
+Every detail is optional:
+
+| Option | Use |
+| --- | --- |
+| `--action` | The one thing to do next, up to 96 characters |
+| `--task` | A short name for the work, up to 64 characters |
+| `--detail` | Why it matters or what is blocked, up to 240 characters |
+| `--step` | One thing to do, in order. Up to five, 140 characters each |
+| `--link` | The `https` page to open. No sign-in details, port, query or `#` part |
+| `--option` | One choice for a `question` or `decision`. Two to four, 40 characters each |
+
+These details appear on paired devices. Leave out commands, codes, credentials and private details. Stillwatch rejects text that looks like one of those and names the option at fault. If a detail is sensitive, omit it. A card without steps, a link or choices sends you to the conversation instead.
 
 The receipt confirms local capture. Delivery to another computer requires a working [pairing](#shared-events-across-devices). An outstanding request can still alert after reconnecting. Dismissing the card on either desktop closes it on both. Dismissal never authorizes the underlying action.
+
+**Later** hides a card for 15 minutes or an hour on this desktop only. The agent keeps waiting, and paired devices still show the card. Severe alerts can't be put off.
 
 To check the route, run `stillwatch ping codex test` on the remote host. Look for one **Stillwatch delivery test** card on the laptop, then dismiss it. Check `stillwatch sync status` on the laptop if the card doesn't arrive.
 
@@ -226,6 +256,7 @@ node --input-type=module --check < src/stillwatch/resources/extension/extension.
 node tests/test_extension.mjs
 node tests/test_opencode.mjs
 dbus-run-session -- /usr/bin/python3 tests/gui_constructor.py
+dbus-run-session -- /usr/bin/python3 tests/bus_recorder.py
 dbus-run-session -- /usr/bin/python3 tests/gui_history.py
 dbus-run-session -- /usr/bin/python3 tests/gui_agent_cards.py
 PYTHONPATH=src python3 scripts/screenshots.py

@@ -1,10 +1,11 @@
 """Turn known synthetic requests into directions for a person at this desktop."""
 from dataclasses import dataclass
+import json
 import re
 import time
 
 from . import go_mode
-from .agents import KINDS, SOURCES, STEPS, digest, public_label
+from .agents import KINDS, SOURCES, STEPS, digest, link_host, public_label, request_kind
 
 
 REASONS = {'approval': 'Approval request', 'question': 'Question', 'decision': 'Decision',
@@ -24,6 +25,16 @@ class Request:
     pane: str
     task: str
     action: str
+    why: str = ''
+    steps: tuple = ()
+    link: str = ''
+    options: tuple = ()
+    reply: bool = False
+    received: int = 0
+
+    @property
+    def can_reply(self):
+        return self.reply and self.kind not in ('approval', 'test')
 
     def card(self, target=None):
         """The normal fields also work in a shell loaded before this update."""
@@ -55,7 +66,12 @@ class Request:
             body = ('' if self.action else detail + '\n') + 'Press Esc to dismiss. ' + shortcut
         return dict(app=tag + '  ·  ' + location, title=title, body=body,
                     agent=dict(tag=tag, location=location, detail=detail, shortcut=shortcut,
-                               canOpen=bool(target and target.get('id'))))
+                               canOpen=bool(target and target.get('id')),
+                               who=self.app, why=self.why, steps=list(self.steps), link=self.link,
+                               linkHost=link_host(self.link), options=list(self.options),
+                               canReply=self.can_reply, received=self.received, task=task, kind=self.kind,
+                               missing=not (self.steps or self.link or self.options)
+                               and self.kind in ('manual', 'sign-in', 'question', 'decision')))
 
 
 def read(db, ident):
@@ -64,20 +80,32 @@ def read(db, ident):
 
 def read_requests(db, ident=None):
     # Only tagged captures qualify. Neither desktop text nor a project name
-    # can identify a target or grant the right to navigate.
+    # can identify a target or grant the right to navigate. A client can repeat
+    # one notification, so use its first event. Never mix devices.
     where = ' AND n.id=?' if ident is not None else ''
     rows = db.execute(
-        'SELECT n.id,e.event,e.label,n.app,n.title,n.body FROM notifications n '
+        'SELECT n.id,e.event,e.label,n.app,n.title,n.body,r.extra,n.received,min(e.rowid) FROM notifications n '
         'JOIN mesh_events e ON e.notification=n.id JOIN agent_requests r ON r.event=e.event '
         f"WHERE n.category='agent' AND n.severity='attention'{where} "
-        'GROUP BY n.id HAVING count(*)=1', (ident,) if where else ())
-    return {key: request for key, *row in rows if (request := _parse(*row))}
+        'GROUP BY n.id HAVING count(DISTINCT e.device)=1', (ident,) if where else ())
+    return {key: request for key, *row, _ in rows if (request := _parse(*row))}
 
 
-def _parse(event, device, app, title, body):
-    if app not in SOURCES.values() or title not in KINDS.values():
+def fallback_rows(rows, requests, gate, actionable):
+    """Which active rows belong in the GTK window instead of GNOME Shell.
+
+    An extension loaded before this update still owns the gate but can only
+    dismiss. It keeps ordinary cards; agent cards need the window's actions.
+    """
+    if actionable:
+        return []
+    return [row for row in rows if requests.get(row[0])] if gate else list(rows)
+
+
+def _parse(event, device, app, title, body, extra, received):
+    kind = request_kind(title)
+    if app not in SOURCES.values() or not kind:
         return None
-    kind = next(k for k, v in KINDS.items() if v == title)
     lines = body.split('\n')
     locator = lines[0].removeprefix(device + ' · ').split(' · ')
     if not lines[0].startswith(device + ' · ') or not re.fullmatch('request [a-f0-9]{8}', locator[-1]):
@@ -93,8 +121,11 @@ def _parse(event, device, app, title, body):
             action = public_label(line[6:])
         elif line.startswith('Task: '):
             task = public_label(line[6:], 64)
-    ref = digest(event)[:32] if app == 'Codex' and kind != 'test' else ''
-    return Request(ref, app, kind, ' '.join(device.split()), project, pane, task, action)
+    ref = digest(event)[:32] if app in ('Codex', 'Claude Code') and kind != 'test' else ''
+    details = json.loads(extra) if extra else {}
+    return Request(ref, app, kind, ' '.join(device.split()), project, pane, task, action,
+                   details.get('detail', ''), tuple(details.get('steps', ())), details.get('link', ''),
+                   tuple(details.get('options', ())), details.get('reply', False), int(received))
 
 
 class Destinations:

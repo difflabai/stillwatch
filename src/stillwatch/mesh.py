@@ -39,6 +39,12 @@ def initialize(db):
     # A session key is local deduplication state. Peers need only the fact
     # that this is a pending request, never the agent's session identifier.
     db.execute('CREATE TABLE IF NOT EXISTS agent_requests (event TEXT PRIMARY KEY, scope TEXT)')
+    columns = {row[1] for row in db.execute('PRAGMA table_info(agent_requests)')}
+    # hook and resolved are local. Only extra and answer hold shared data.
+    for name, declaration in {'extra': 'TEXT', 'answer': 'TEXT', 'hook': 'INTEGER NOT NULL DEFAULT 0',
+                              'resolved': 'INTEGER NOT NULL DEFAULT 0'}.items():
+        if name not in columns:
+            db.execute(f'ALTER TABLE agent_requests ADD COLUMN {name} {declaration}')
     db.execute('CREATE TABLE IF NOT EXISTS mesh_operations (seq INTEGER PRIMARY KEY AUTOINCREMENT, operation TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL)')
     db.execute('CREATE TABLE IF NOT EXISTS mesh_tombstones (event TEXT PRIMARY KEY)')
     db.execute('CREATE TABLE IF NOT EXISTS mesh_peers (peer TEXT PRIMARY KEY, sent INTEGER NOT NULL DEFAULT 0, received INTEGER NOT NULL DEFAULT 0)')
@@ -93,6 +99,13 @@ def protect_unpaired_history(db):
     prune(db)
 
 
+def _request(payload):
+    """Usable details of an agent request. They never identify or classify an event."""
+    from .agents import SOURCES, clean_request, request_kind
+    if payload.get('agent_wait') is not True or payload['app'] not in SOURCES.values():
+        return None
+    return clean_request(request_kind(payload['title']), payload.get('request'))
+
 def _event(db, payload):
     existing = db.execute('SELECT notification FROM mesh_events WHERE event=?', (payload['event'],)).fetchone()
     if existing:
@@ -108,19 +121,23 @@ def _event(db, payload):
         ident = db.execute('INSERT INTO notifications(received,app,title,body,fingerprint) VALUES (?,?,?,?,?)', (payload['received'],payload['app'],payload['title'],payload['body'],digest)).lastrowid
     db.execute('INSERT INTO mesh_events VALUES (?,?,?,?)', (payload['event'],ident,payload['device'],payload['label']))
     if payload.get('agent_wait'):
-        db.execute('INSERT INTO agent_requests(event) VALUES (?)', (payload['event'],))
+        details = _request(payload)
+        db.execute('INSERT INTO agent_requests(event,extra) VALUES (?,?)',
+                   (payload['event'], json.dumps(details, separators=(',', ':')) if details else None))
     if db.execute('SELECT 1 FROM mesh_tombstones WHERE event=?', (payload['event'],)).fetchone():
         _dismiss(db, [payload['event']])
     return ident, created
 
-def capture(db, app, title, body, received=None, *, agent_scope=None):
+def capture(db, app, title, body, received=None, *, agent_scope=None, agent_details=None, agent_hook=False):
     device,label=identity(db)
     payload={'event':str(uuid.uuid4()),'device':device,'label':label,'received':time.time() if received is None else received,'app':app,'title':title,'body':body}
     if agent_scope is not None:
         payload['agent_wait'] = True
+        if agent_details:
+            payload['request'] = agent_details
     ident,created=_event(db,payload)
     if agent_scope:
-        db.execute('UPDATE agent_requests SET scope=? WHERE event=?', (agent_scope, payload['event']))
+        db.execute('UPDATE agent_requests SET scope=?,hook=? WHERE event=?', (agent_scope, agent_hook, payload['event']))
     operation(db,'event',payload)
     return ident,created
 
@@ -136,7 +153,18 @@ def _dismiss(db, events):
             db.execute('UPDATE notifications SET attention_dismissed=1 WHERE id=?',(row[0],))
             db.execute('INSERT OR IGNORE INTO mesh_tombstones SELECT event FROM mesh_events WHERE notification=?',(row[0],))
 
-def dismiss(db, ident, *, explicit=True):
+def store_response(db, response):
+    """Keep the first answer that fits its request. Everything else is ignored."""
+    row = db.execute('SELECT extra FROM agent_requests WHERE event=? AND answer IS NULL', (response['event'],)).fetchone()
+    details = json.loads(row[0]) if row and row[0] else {}
+    if not details.get('reply') or (response['choice'] == 'option' and
+                                    not 0 <= response['option'] < len(details['options'])):
+        return False
+    db.execute('UPDATE agent_requests SET answer=? WHERE event=?', (json.dumps(
+        {key: response[key] for key in ('choice', 'option', 'at')}, separators=(',', ':')), response['event']))
+    return True
+
+def dismiss(db, ident, *, explicit=True, response=None, commit=True):
     events=[row[0] for row in db.execute('SELECT event FROM mesh_events WHERE notification=?',(ident,))]
     db.execute('UPDATE notifications SET attention_dismissed=1 WHERE id=?',(ident,))
     if events:
@@ -146,8 +174,11 @@ def dismiss(db, ident, *, explicit=True):
         # desktop banner going away. Older peers ignore this optional flag.
         if explicit and db.execute("SELECT 1 FROM notifications WHERE id=? AND category='meeting'", (ident,)).fetchone():
             payload['explicit_reminder'] = True
+        if response:
+            payload['response'] = response
         operation(db, 'dismiss', payload)
-    db.commit()
+    if commit:
+        db.commit()
 
 def publish_decision(db, ident, decision, probability, category, severity, issue_key, commit=True):
     if not can_classify(db):
@@ -214,11 +245,21 @@ def ingest(db, items):
             continue
         payload=item['payload']
         if item['kind']=='event':
+            if 'request' in payload and not _request(payload):
+                # Bad details never cost the event, nor travel any further.
+                payload = {key: value for key, value in payload.items() if key != 'request'}
             _event(db,payload)
             if item.get('agent_handled') and db.execute(
                     'SELECT 1 FROM agent_requests WHERE event=?', (payload['event'],)).fetchone():
                 _dismiss(db, [payload['event']])
         elif item['kind']=='dismiss':
+            if 'response' in payload:
+                from .agents import clean_response
+                response = clean_response(payload['response'], payload['events'])
+                if response:
+                    store_response(db, response)
+                else:
+                    payload = {key: value for key, value in payload.items() if key != 'response'}
             _dismiss(db,payload['events'])
         else:
             row=db.execute('SELECT notification FROM mesh_events WHERE event=?',(payload['event'],)).fetchone()

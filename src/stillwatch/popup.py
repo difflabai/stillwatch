@@ -9,13 +9,16 @@ import gi
 gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
 from gi.repository import Adw, Gio, GLib, Gtk, Gdk, Gsk, Pango
-from .history import ACTIVE, active_cards, connect
+from .history import active_cards, connect
 from . import agent_cards, mesh
 
 SEVERE_DEMO = '--demo-severe' in sys.argv
 DEMO = '--demo' in sys.argv or SEVERE_DEMO
 SMOKE = '--smoke-test' in sys.argv
 CAPTURE = '--capture' in sys.argv
+
+GATE = 'io.github.difflabai.Stillwatch.Gate'
+CARDS = 'io.github.difflabai.Stillwatch.Cards'
 
 class Attention(Adw.Application):
     def __init__(self):
@@ -26,13 +29,35 @@ class Attention(Adw.Application):
         self.destinations = agent_cards.Destinations(self.render)
         self.requests = {}
         self.transferring = False
+        self.owned = {}
         if not DEMO:
-            def gate_available(connection, sender, path, interface, signal, parameters, _data=None):
-                if parameters.deep_unpack()[2]:
-                    self.transferring = True
-                    self.quit()
+            def owner_changed(connection, sender, path, interface, signal, parameters, _data=None):
+                name, _, owner = parameters.deep_unpack()
+                self.owned[name] = bool(owner)
+                self.reroute()
             self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
-            self.gate_subscription = self.bus.signal_subscribe('org.freedesktop.DBus', 'org.freedesktop.DBus', 'NameOwnerChanged', '/org/freedesktop/DBus', 'io.github.difflabai.Stillwatch.Gate', Gio.DBusSignalFlags.NONE, gate_available, None)
+            def watch(name):
+                subscription = self.bus.signal_subscribe('org.freedesktop.DBus', 'org.freedesktop.DBus', 'NameOwnerChanged', '/org/freedesktop/DBus', name, Gio.DBusSignalFlags.NONE, owner_changed, None)
+                self.owned[name] = self.bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'NameHasOwner', GLib.Variant('(s)', (name,)), None, Gio.DBusCallFlags.NONE, 1000, None).unpack()[0]
+                return subscription
+            self.gate_subscription = watch(GATE)
+            self.cards_subscription = watch(CARDS)
+
+    def rows(self):
+        """Only the cards GNOME Shell isn't already showing."""
+        rows = active_cards(self.db, newest=True)
+        gate = self.owned.get(GATE)
+        requests = {row[0]: agent_cards.read(self.db, row[0]) for row in rows} if gate else {}
+        return agent_cards.fallback_rows(rows, requests, gate, gate and self.owned.get(CARDS))
+
+    def reroute(self):
+        if self.owned.get(GATE) and self.owned.get(CARDS):
+            self.transferring = True
+            self.quit()
+        elif self.window:
+            self.render()
+            if not self.current:
+                self.quit()
 
     def do_activate(self):
         Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
@@ -68,7 +93,7 @@ class Attention(Adw.Application):
             self.scroller.set_child(self.list)
             if not DEMO:
                 def sync():
-                    active = [row[0] for row in self.db.execute(f"SELECT id FROM notifications WHERE {ACTIVE} ORDER BY (severity='severe') DESC,id DESC")]
+                    active = [row[0] for row in self.rows()]
                     if active != self.current:
                         self.render()
                         if not self.current:
@@ -103,7 +128,7 @@ class Attention(Adw.Application):
             else:
                 rows = [(-1, 'Coding Agent · Example', 'The agent needs your sudo approval', 'The agent is waiting for you to run a sudo command before it can continue.\n\nThis is a demonstration; no command needs to be run.', 'attention')]
         else:
-            rows = active_cards(self.db, newest=True)
+            rows = self.rows()
             self.requests = {row[0]: agent_cards.read(self.db, row[0]) for row in rows}
             self.destinations.update(self.requests.values())
         self.current = [row[0] for row in rows]
@@ -166,7 +191,8 @@ class Attention(Adw.Application):
             primary = dismiss
             if agent and agent['canOpen']:
                 def opened(row_id=ident, original=request):
-                    if original == agent_cards.read(self.db, row_id) and row_id in self.current:
+                    # The agent still expects an answer to a request that takes one.
+                    if not original.can_reply and original == agent_cards.read(self.db, row_id) and row_id in self.current:
                         self.dismiss(row_id)
                 primary = self.destinations.gtk_button(request, content, opened)
                 bottom.append(primary)

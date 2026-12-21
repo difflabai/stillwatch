@@ -21,7 +21,9 @@ DATABASE = STATE / 'history.sqlite3'
 MAX_ROWS = 1000
 PAGE_SIZE = 50
 RETENTION = 7 * 86400
-ACTIVE = "decision IN ('immediate','immediate_local') AND attention_dismissed=0"
+SNOOZED = ("EXISTS (SELECT 1 FROM attention_snoozes WHERE notification=notifications.id "
+           "AND until > (julianday('now')-2440587.5)*86400)")
+ACTIVE = f"decision IN ('immediate','immediate_local') AND attention_dismissed=0 AND NOT {SNOOZED}"
 
 def connect():
     db = sqlite3.connect(DATABASE, timeout=5)
@@ -41,6 +43,8 @@ def connect():
         if name not in columns:
             db.execute(f'ALTER TABLE notifications ADD COLUMN {name} {declaration}')
     db.execute('CREATE TABLE IF NOT EXISTS attention_cooldowns (issue_key TEXT PRIMARY KEY, last_alert REAL NOT NULL, severity TEXT NOT NULL)')
+    # Later applies to this desktop only and never enters the shared event stream.
+    db.execute('CREATE TABLE IF NOT EXISTS attention_snoozes (notification INTEGER PRIMARY KEY, until REAL NOT NULL)')
     from . import mesh
     mesh.initialize(db)
     db.commit()
@@ -49,22 +53,38 @@ def connect():
 def prune(db):
     db.execute("DELETE FROM notifications WHERE received < ? AND NOT (decision IN ('immediate','immediate_local','immediate_delayed') AND attention_dismissed=0)", (time.time() - RETENTION,))
     db.execute("DELETE FROM notifications WHERE id NOT IN (SELECT id FROM notifications ORDER BY id DESC LIMIT ?) AND NOT (decision IN ('immediate','immediate_local','immediate_delayed') AND attention_dismissed=0)", (MAX_ROWS,))
+    db.execute('DELETE FROM attention_snoozes WHERE notification NOT IN (SELECT id FROM notifications)')
     db.execute('DELETE FROM attention_cooldowns WHERE last_alert < ?', (time.time() - RETENTION,))
     from . import mesh
     mesh.prune(db)
     db.commit()
 
+def snooze(db, ident, minutes):
+    """Hide a pending card on this desktop for a while. Paired devices are unaffected."""
+    if type(minutes) is not int or minutes not in (15, 60):
+        return False
+    with db:
+        return db.execute(
+            "INSERT OR REPLACE INTO attention_snoozes SELECT id,? FROM notifications WHERE id=? AND severity<>'severe' "
+            "AND decision IN ('immediate','immediate_local') AND attention_dismissed=0",
+            (time.time() + minutes * 60, ident)).rowcount == 1
+
+def snoozes(db):
+    """When each hidden card is due back, by notification."""
+    return dict(db.execute('SELECT notification,until FROM attention_snoozes WHERE until>?', (time.time(),)))
+
 def plain(value):
     return html.unescape(re.sub(r'</?(?:b|i|u|a|img|span)(?:\s[^>]*)?/?>', '', str(value)))[:10000]
 
-def record(db, app, title, body, policy=None, *, agent_scope=None):
+def record(db, app, title, body, policy=None, *, agent_scope=None, agent_details=None, agent_hook=False):
     app, title, body = plain(app)[:200], plain(title), plain(body)
     received = time.time()
     if (not policy or not (policy.get('enabled') or policy.get('present_attention'))
             or routing.excluded(app, policy)):
         ident = mesh.keep_local(db, app, title, body, received)
     else:
-        ident, created = mesh.capture(db, app, title, body, received=received, agent_scope=agent_scope)
+        ident, created = mesh.capture(db, app, title, body, received=received, agent_scope=agent_scope,
+                                     agent_details=agent_details, agent_hook=agent_hook)
         if created:
             routing.route(db, ident, app, title, body, received, policy, local=True)
     prune(db)
@@ -107,7 +127,7 @@ def recorder():
     db = connect()
     prune(db)
     from .decision import config, classify, issue_key, allow_alert, wants_attention
-    from . import mesh
+    from . import agents, mesh
     try:
         policy = config()
     except (OSError, ValueError):
@@ -135,6 +155,9 @@ def recorder():
         @dbus.service.signal('io.github.difflabai.Stillwatch.Attention', signature='t')
         def OpenFailed(self, ident):
             pass
+        @dbus.service.signal('io.github.difflabai.Stillwatch.Attention', signature='t')
+        def Opened(self, ident):
+            pass
         @dbus.service.signal('io.github.difflabai.Stillwatch.Attention', signature='s')
         def Handled(self, payload):
             pass
@@ -161,12 +184,42 @@ def recorder():
         def finished(ok):
             opening.discard(ident)
             if ok and still_active() and request == agent_cards.read(db, ident):
-                mesh.dismiss(db, ident)
-                refresh_attention()
+                if request.can_reply:
+                    # The agent still expects an answer. Shrink the card.
+                    attention_signals.Opened(ident)
+                else:
+                    mesh.dismiss(db, ident)
+                    refresh_attention()
             else:
                 attention_signals.OpenFailed(ident)
         destinations.visit(request, finished)
     controller.add_signal_receiver(open_requested, signal_name='OpenRequested',
+                                   dbus_interface='io.github.difflabai.Stillwatch.Gate',
+                                   bus_name='io.github.difflabai.Stillwatch.Gate',
+                                   path='/io/github/difflabai/Stillwatch/Gate')
+    def action_requested(payload):
+        try:
+            data = json.loads(payload)
+            ident, action = data['id'], data['action']
+            if type(ident) is not int or ident not in shown:
+                return
+        except (ValueError, KeyError, TypeError, RecursionError):
+            print('Card action rejected.', flush=True)
+            return
+        done = False
+        try:
+            if action == 'snooze':
+                done = snooze(db, ident, data.get('minutes'))
+            elif action in agents.CHOICES:
+                done = agents.answer(db, ident, action, data.get('option'))
+            refresh_attention()
+        except sqlite3.OperationalError as error:
+            db.rollback()
+            print('Card action failed:', type(error).__name__, flush=True)
+        if not done and ident in shown:
+            # Nothing was saved. Put the card back instead of losing it.
+            attention_signals.Show(json.dumps(shown[ident]))
+    controller.add_signal_receiver(action_requested, signal_name='Action',
                                    dbus_interface='io.github.difflabai.Stillwatch.Gate',
                                    bus_name='io.github.difflabai.Stillwatch.Gate',
                                    path='/io/github/difflabai/Stillwatch/Gate')
@@ -192,21 +245,27 @@ def recorder():
         rows = active_cards(db)
         if not rows:
             return
-        if controller.name_has_owner('io.github.difflabai.Stillwatch.Gate'):
-            requests = {row[0]: agent_cards.read(db, row[0]) for row in rows}
-            destinations.update(requests.values())
+        gate = controller.name_has_owner('io.github.difflabai.Stillwatch.Gate')
+        actionable = gate and controller.name_has_owner('io.github.difflabai.Stillwatch.Cards')
+        requests = {row[0]: agent_cards.read(db, row[0]) for row in rows} if gate else {}
+        window = agent_cards.fallback_rows(rows, requests, gate, actionable)
+        if gate:
+            if actionable:
+                destinations.update(requests.values())
             for ident, app, title, body, severity in rows:
+                if not actionable and requests[ident]:
+                    continue
                 item = dict(id=ident, app=app, title=title, body=body, severity=severity)
                 if requests[ident]:
                     item.update(destinations.card(requests[ident]))
                 if shown.get(ident) != item:
                     attention_signals.Show(json.dumps(item))
                     shown[ident] = item
-        elif (not controller.name_has_owner('io.github.difflabai.Stillwatch.Attention')
+        if (window and not controller.name_has_owner('io.github.difflabai.Stillwatch.Attention')
               and (fallback is None or fallback.poll() is not None)
               and time.monotonic() >= retry_at
               and (os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY'))):
-            # The GTK app follows all active rows. Keep retrying a failed launch
+            # The GTK app follows the active rows itself. Keep retrying a failed launch
             # without spawning a process for every notification in a burst.
             retry_at = time.monotonic() + 5
             fallback = subprocess.Popen(popup, stdout=subprocess.DEVNULL)
@@ -244,12 +303,17 @@ def recorder():
         return GLib.SOURCE_CONTINUE
     GLib.timeout_add_seconds(1, sync_handled)
     def gate_available(name, previous, current):
+        nonlocal retry_at
         # Gate ownership can change on lock, extension reload or shell restart.
         # The new owner has no copy of the previous owner's outstanding cards.
         shown.clear()
+        # The extension claims two names, and a reload drops both for a moment.
+        # Don't flash the GTK window in between.
+        retry_at = max(retry_at, time.monotonic() + 2)
         if current and presenting:
             show_attention()
-    controller.add_signal_receiver(gate_available, signal_name='NameOwnerChanged', dbus_interface='org.freedesktop.DBus', bus_name='org.freedesktop.DBus', arg0='io.github.difflabai.Stillwatch.Gate')
+    for name in ('Gate', 'Cards'):
+        controller.add_signal_receiver(gate_available, signal_name='NameOwnerChanged', dbus_interface='org.freedesktop.DBus', bus_name='org.freedesktop.DBus', arg0='io.github.difflabai.Stillwatch.' + name)
     def classified(future, ident, started):
         pending.discard(future)
         pending_ids.discard(ident)

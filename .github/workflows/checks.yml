@@ -15,8 +15,9 @@ jobs:
       - run: node --input-type=module --check < src/stillwatch/resources/extension/extension.js
       - run: node tests/test_extension.mjs
       - run: node tests/test_opencode.mjs
-      - run: sudo apt-get update && sudo apt-get install -y python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 dbus-x11
+      - run: sudo apt-get update && sudo apt-get install -y python3-gi python3-dbus gir1.2-gtk-4.0 gir1.2-adw-1 dbus-x11
       - run: dbus-run-session -- /usr/bin/python3 tests/gui_constructor.py
+      - run: dbus-run-session -- /usr/bin/python3 tests/bus_recorder.py
       - run: python -m pip install build
       - run: python -m build
   android:

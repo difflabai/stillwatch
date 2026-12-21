@@ -114,7 +114,8 @@ class Cards(unittest.TestCase):
         ident = agents.record_request(self.origin, self.policy, 'claude', 'approval', 'private',
                                       'first', '/secret/sample', '%12')
         hook = agent_cards.read(self.origin, ident)
-        self.assertFalse(hook.ref)
+        self.assertRegex(hook.ref, '^[a-f0-9]{32}$')
+        self.assertFalse(hook.card()['agent']['canOpen'])
         self.assertIn('tmux %12', hook.card()['agent']['location'])
         self.assertIn('Claude Code', hook.card()['agent']['tag'])
 
@@ -132,16 +133,23 @@ class Cards(unittest.TestCase):
         self.assertEqual(mesh.export(self.origin, 0)[1], [])
 
     def test_update_only_the_old_managed_guidance(self):
+        for old in integrations.previous_guidance('codex'):
+            with self.subTest(old[:400]):
+                self.update_guidance(old)
+
+    def update_guidance(self, old):
         path = self.root / 'AGENTS.md'
         original = 'Leave these instructions alone.\r\n'
-        old = integrations.guidance_text('codex', legacy=True)
         with patch.object(integrations, 'guidance_path', return_value=path):
             path.write_bytes((original + old).encode())
             self.assertTrue(integrations.guidance('codex', 'status'))
             self.assertTrue(integrations.guidance('codex', 'install'))
             self.assertTrue(integrations.guidance('codex', 'install'))
-            self.assertEqual(path.read_text().count('--action'), 1)
-            self.assertIn('--task', path.read_text())
+            self.assertEqual(path.read_text(newline=''), original + integrations.guidance_text('codex'))
+            self.assertTrue(integrations.guidance('codex', 'status'))
+            self.assertFalse(integrations.guidance('codex', 'remove'))
+            self.assertEqual(path.read_bytes(), original.encode())
+            path.write_bytes((original + old).encode())
             self.assertFalse(integrations.guidance('codex', 'remove'))
             self.assertEqual(path.read_bytes(), original.encode())
             edited = old.replace('When you need', 'Special instructions when you need')
