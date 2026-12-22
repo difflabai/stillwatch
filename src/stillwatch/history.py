@@ -245,7 +245,8 @@ def recorder():
     controller.add_signal_receiver(native_dismissed, signal_name='NativeDismissed', dbus_interface='io.github.difflabai.Stillwatch.Gate', bus_name='io.github.difflabai.Stillwatch.Gate')
     def show_attention():
         nonlocal fallback, retry_at
-        if not presenting:
+        # A desktop nobody watches still records, classifies and shares.
+        if not presenting or not policy.get('show_cards', True):
             return
         rows = active_cards(db)
         if not rows:

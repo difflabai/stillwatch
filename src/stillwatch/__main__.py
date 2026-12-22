@@ -149,7 +149,7 @@ def main():
             profile.apply(args.terminal, args.quiet_crash_reports) if args.action == 'apply' else profile.restore()
         elif args.command == 'config':
             from .decision import config
-            fields = {'enabled','server_mode','present_attention','model','threshold','category_thresholds','attention_rules','codex_status','timeout_seconds','max_delay_seconds','cooldown_seconds','excluded_apps','instructions','criteria'}
+            fields = {'enabled','server_mode','present_attention','show_cards','model','threshold','category_thresholds','attention_rules','codex_status','timeout_seconds','max_delay_seconds','cooldown_seconds','excluded_apps','instructions','criteria'}
             print(json.dumps({key:value for key,value in config().items() if key in fields}, indent=2))
         else:
             from . import install
