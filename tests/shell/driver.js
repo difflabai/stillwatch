@@ -46,7 +46,8 @@ const full = card(1, 'Turn on the example automation', {
 const options = card(2, 'Which environment should I use?', {tag: 'Codex  ·  Question', who: 'Codex', kind: 'question',
     why: 'Both are ready. The choice changes where the example data goes.', options: ['Staging', 'Production'], canReply: true});
 const sparse = card(3, 'Check the example device', {missing: true, received: now() - 7300});
-const bare = card(5, 'Answer a question', {tag: 'Claude Code  ·  Question', kind: 'question', task: '', canOpen: false,
+const bare = card(5, 'Which database should the example service use for its nightly reports?', {choices: ['Postgres', 'SQLite'],
+    tag: 'Claude Code  ·  Question', kind: 'question', task: '', canOpen: false,
     location: 'studio  ·  example-app  ·  tmux %2', missing: true, bare: true});
 const words = (count, seed) => (seed + ' and check that every example value still matches the plan before you continue with the next part of the work ')
     .repeat(3).slice(0, count - 1).trim() + '.';

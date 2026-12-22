@@ -1,4 +1,7 @@
-"""Passive agent hooks. Never relay a prompt, command, response, or credential."""
+"""Passive agent hooks. Never share a prompt, command, response, or credential.
+
+Only a Claude Code question is kept, for this device's own card. See asked().
+"""
 import hashlib
 import json
 import os
@@ -60,6 +63,7 @@ LINK = re.compile(
     r"(?:/[a-z0-9._~!$&'()*+,;=:@%/-]*)?", re.I | re.ASCII)
 DETAIL, STEP, MAX_STEPS, OPTION, MAX_OPTIONS = 240, 140, 5, 40, 4
 CHOICES = ('done', 'cannot', 'option')
+QUESTION, CHOICE = 360, 60
 
 
 def public_label(text, limit=96):
@@ -149,6 +153,40 @@ def event_kind(client, data):
             if CURSOR_REQUEST.match(last):
                 return 'question'
     return None
+
+
+def asked(client, data):
+    """The question and choices Claude Code is showing, or None. Never a command or a plan."""
+    if (client != 'claude' or data.get('hook_event_name') != 'PermissionRequest'
+            or data.get('tool_name') != 'AskUserQuestion'):
+        return None
+    value = data.get('tool_input')
+    questions = value.get('questions') if isinstance(value, dict) else None
+    if not isinstance(questions, list) or not questions or not isinstance(questions[0], dict):
+        return None
+
+    def short(text, limit):
+        text = ' '.join(''.join(c if c.isprintable() else ' ' for c in text).split()) if isinstance(text, str) else ''
+        return text if len(text) <= limit else text[:limit - 1].rstrip() + '…'
+
+    question = short(questions[0].get('question'), QUESTION)
+    if not question:
+        return None
+    if len(questions) > 1:
+        question += f' (+{len(questions) - 1} more)'
+    options = questions[0].get('options')
+    choices = [short(option.get('label'), CHOICE) for option in options[:MAX_OPTIONS]
+               if isinstance(option, dict)] if isinstance(options, list) else []
+    return question, [choice for choice in choices if choice]
+
+
+def keep_question(db, ident, question):
+    """Store it beside the card, outside everything that paired devices or the model can see."""
+    with db:
+        db.execute('INSERT OR REPLACE INTO local_questions SELECT n.id,?,? FROM notifications n '
+                   'JOIN mesh_events e ON e.notification=n.id JOIN agent_requests r ON r.event=e.event '
+                   'WHERE n.id=? AND n.attention_dismissed=0 LIMIT 1',
+                   (question[0], json.dumps(question[1]), ident))
 
 
 def record_request(db, policy, client, kind, session, request, cwd='', pane='', *, scope='',
@@ -421,6 +459,9 @@ def hook(client, stream=None):
             scope = digest('claude', 'hook', session) if client == 'claude' else ''
             ident = record_request(db, policy, client, kind, session, request, cwd,
                                    os.environ.get('TMUX_PANE', ''), scope=scope, hook=True)
+            question = asked(client, data)
+            if question and ident is not None:
+                keep_question(db, ident, question)
             if wait and ident is not None:
                 claude_status.remember(db, ident, wait)
         finally:

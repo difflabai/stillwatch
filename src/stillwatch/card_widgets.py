@@ -146,7 +146,8 @@ class AgentCard(Gtk.Box):
         if agent['steps']:
             body.append(self._steps(agent['steps']))
         elif agent['bare'] and pending:
-            pass  # The heading and the place say all there is.
+            if agent['choices']:  # Otherwise the heading and the place say all there is.
+                body.append(self._text('Choices: ' + ', '.join(agent['choices']), 'agent-text'))
         elif agent['missing'] and pending:
             body.append(self._text(f'{who} didn’t include the steps. Open the conversation to see them.', 'agent-text'))
             if not (agent['canOpen'] or agent['shortcut']):

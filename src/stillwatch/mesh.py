@@ -45,6 +45,14 @@ def initialize(db):
                               'resolved': 'INTEGER NOT NULL DEFAULT 0', 'closed': 'REAL'}.items():
         if name not in columns:
             db.execute(f'ALTER TABLE agent_requests ADD COLUMN {name} {declaration}')
+    # What an agent asked, for this device's own card. It never enters an
+    # operation, and goes as soon as the card is closed or removed.
+    db.execute('CREATE TABLE IF NOT EXISTS local_questions '
+               '(notification INTEGER PRIMARY KEY, question TEXT NOT NULL, choices TEXT NOT NULL)')
+    for name, event in (('closed', 'UPDATE OF attention_dismissed ON notifications WHEN NEW.attention_dismissed=1'),
+                        ('removed', 'DELETE ON notifications')):
+        db.execute(f'CREATE TRIGGER IF NOT EXISTS local_question_{name} AFTER {event} '
+                   'BEGIN DELETE FROM local_questions WHERE notification=OLD.id; END')
     db.execute('CREATE TABLE IF NOT EXISTS mesh_operations (seq INTEGER PRIMARY KEY AUTOINCREMENT, operation TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL)')
     db.execute('CREATE TABLE IF NOT EXISTS mesh_tombstones (event TEXT PRIMARY KEY)')
     db.execute('CREATE TABLE IF NOT EXISTS mesh_peers (peer TEXT PRIMARY KEY, sent INTEGER NOT NULL DEFAULT 0, received INTEGER NOT NULL DEFAULT 0)')
