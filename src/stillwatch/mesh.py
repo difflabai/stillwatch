@@ -291,6 +291,49 @@ def export(db, after, limit=64):
         items.append(item)
     return cursor, items
 
+def own_dismissals(db, after, device, limit=64):
+    """The only state a prompt source may receive: handled alerts it sent itself."""
+    rows = db.execute('SELECT seq,operation,kind,payload FROM mesh_operations WHERE seq>? ORDER BY seq LIMIT ?',
+                      (after, limit)).fetchall()
+    items = []
+    for _, operation_id, kind, data in rows:
+        if kind != 'dismiss':
+            continue
+        payload = json.loads(data)
+        events = [event for event in payload['events'] if db.execute(
+            'SELECT 1 FROM mesh_events WHERE event=? AND device=?', (event, device)).fetchone()]
+        if events:
+            item = {'events': events}
+            if payload.get('response', {}).get('event') in events:
+                item['response'] = payload['response']
+            items.append({'operation': operation_id, 'kind': kind, 'payload': item})
+    return rows[-1][0] if rows else after, items
+
+
+def from_source(db, items, device):
+    """Keep only agent requests from this device, and dismissals of those requests."""
+    from .agents import KINDS as REQUESTS, SOURCES
+    if not isinstance(items, list) or len(items) > 64:
+        raise ValueError('invalid_batch')
+    kept, known = [], set()
+    for item in items:
+        validate(item)
+        payload = item['payload']
+        if item['kind'] == 'event':
+            if (payload['device'] == device and payload.get('agent_wait') is True and 'occurrence_key' not in payload
+                    and payload['app'] in SOURCES.values() and payload['title'] in REQUESTS.values()
+                    and not db.execute('SELECT 1 FROM mesh_events WHERE event=? AND device<>?',
+                                       (payload['event'], device)).fetchone()):
+                known.add(payload['event'])
+                kept.append(item)
+        elif item['kind'] == 'dismiss':
+            events = [event for event in payload['events'] if event in known or db.execute(
+                'SELECT 1 FROM mesh_events WHERE event=? AND device=?', (event, device)).fetchone()]
+            if events:
+                kept.append({**item, 'payload': {'events': events}})
+    return kept
+
+
 def exchange(db, request):
     if not isinstance(request,dict) or request.get('version')!=1:
         raise ValueError('invalid_protocol')

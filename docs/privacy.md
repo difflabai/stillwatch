@@ -46,6 +46,8 @@ Pairing explicitly shares notifications recorded after installation, their class
 
 Private `pairing.json` contains SSH host aliases or addresses; it is never a repository asset. SSH runs with batch authentication and strict host-key checking, without a public listener or third-party relay. The shared operation log obeys notification retention. Small event-ID dismissal tombstones remain to prevent old offline deliveries from reviving an acknowledged event; they contain no message text. Old unshared history is not exported automatically when pairing.
 
+An account added with `stillwatch sync source` is not a paired device. It sends agent alerts and receives only the dismissals and answers for alerts it sent. The collecting device starts every connection, pins the account's device ID, and discards anything other than that device's agent alerts and their dismissals.
+
 ## Optional Android companion
 
 Phone capture requires Android notification access. Its app-private SQLite outbox contains notification text. Each captured event records per-app cloud consent; the initial allowlist is empty. Non-consenting content is synced only to paired private computers and excluded from model classification. Selecting an app allows new content to use the server's existing NanoGPT policy.
