@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+import uuid
 from unittest.mock import patch
 
 from stillwatch import agent_cards, agents, claude_status, decision, history, mesh
@@ -102,6 +103,65 @@ class ClaudeWaits(unittest.TestCase):
         claude_status.withdraw(self.db)
         self.assertFalse(self.db.execute('SELECT * FROM local_questions').fetchall())
         self.assertEqual(agent_cards.read(self.db, ident).asked, '')
+
+    def test_shared_question_leaves_every_device_when_the_card_closes(self):
+        questions = [{'question': 'Which fruit?', 'options': [{'label': 'Mango'}]}]
+        with patch.object(decision, 'config', return_value={**decision.config(), 'share_questions': True}):
+            ident = self.ask(questions)
+        with patch.object(history, 'DATABASE', self.root / 'peer.sqlite3'):
+            peer = history.connect()
+        self.addCleanup(peer.close)
+
+        def send(source, target):
+            with target:
+                mesh.ingest(target, mesh.export(source, 0)[1])
+            source.commit()
+
+        def text(db):
+            return str([db.execute(f'SELECT * FROM {name}').fetchall()
+                        for name in ('local_questions', 'mesh_operations', 'notifications')])
+
+        send(self.db, peer)
+        there = peer.execute('SELECT id FROM notifications').fetchone()[0]
+        with peer:
+            peer.execute("UPDATE notifications SET category='agent',severity='attention'")
+        request = agent_cards.read(peer, there)
+        self.assertEqual((request.asked, request.choices, request.bare), ('Which fruit?', ('Mango',), True))
+        self.assertNotIn('fruit', str(peer.execute('SELECT * FROM notifications').fetchall()))
+        kept = mesh.export(self.db, 0)[1]
+        mesh.dismiss(peer, there)
+        self.assertNotIn('fruit', text(peer))
+        self.assertIn('fruit', text(self.db))
+        send(peer, self.db)
+        self.assertNotIn('fruit', text(self.db))
+        self.assertEqual(agent_cards.read(self.db, ident).asked, '')
+
+        # A copy that arrives after the card was handled is not kept either.
+        with patch.object(history, 'DATABASE', self.root / 'late.sqlite3'):
+            late = history.connect()
+        self.addCleanup(late.close)
+        send(peer, late)
+        copy = [{**item, 'operation': str(uuid.uuid4())} for item in kept if item['kind'] == 'event']
+        self.assertIn('fruit', str(copy))
+        with late:
+            mesh.ingest(late, copy)
+        self.assertNotIn('fruit', text(late))
+
+    def test_malformed_shared_question_costs_only_itself(self):
+        with patch.object(decision, 'config', return_value={**decision.config(), 'share_questions': True}):
+            self.ask([{'question': 'Which fruit?', 'options': [{'label': 'Mango'}]}])
+        event = next(item for item in mesh.export(self.db, 0)[1] if item['kind'] == 'event')
+        for index, bad in enumerate((7, {}, {'question': 'x' * 999, 'choices': []}, {'question': 'a\nb', 'choices': []},
+                                     {'question': 'Fine?', 'choices': 'no'}, {'question': 'Fine?', 'choices': ['a'] * 5},
+                                     {'question': 'Fine?', 'choices': [3]})):
+            with self.subTest(bad=bad), patch.object(history, 'DATABASE', self.root / f'bad{index}'):
+                peer = history.connect()
+                with peer:
+                    mesh.ingest(peer, [{**event, 'payload': {**event['payload'], 'asked': bad}}])
+                self.assertEqual(peer.execute('SELECT count(*) FROM notifications').fetchone()[0], 1)
+                self.assertFalse(peer.execute('SELECT * FROM local_questions').fetchall())
+                self.assertNotIn('asked', mesh.export(peer, 0)[1][0]['payload'])
+                peer.close()
 
     def test_question_goes_with_a_removed_card(self):
         self.ask([{'question': 'Which fruit?'}])

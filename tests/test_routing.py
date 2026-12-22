@@ -90,7 +90,7 @@ class RouteTests(unittest.TestCase):
             self.assertIsNone(routing.priority('WezTerm', 'Question: choose', '', policy))
         self.assertIsNone(routing.priority('Mattermost', 'Direct message', '', {'attention_rules': ['agent']}))
         for doc in [{'attention_rules': 'agent'}, {'attention_rules': ['all']}, {'codex_status': 'false'},
-                    {'show_cards': 'false'}]:
+                    {'show_cards': 'false'}, {'share_questions': 1}]:
             path = self.root / 'config.json'
             path.write_text(json.dumps(doc))
             with patch.object(decision, 'POLICY', path), self.assertRaises(ValueError):

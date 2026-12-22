@@ -74,7 +74,7 @@ def config():
     if not isinstance(result, dict) or not isinstance(result.get('enabled', False), bool):
         raise ValueError('invalid_policy')
     if any(not isinstance(result.get(field, False), bool)
-           for field in ('codex_status', 'present_attention', 'server_mode', 'show_cards')):
+           for field in ('codex_status', 'present_attention', 'server_mode', 'show_cards', 'share_questions')):
         raise ValueError('invalid_policy_flag')
     for name, default in [('threshold', .85), ('timeout_seconds', 5), ('max_delay_seconds', 10), ('cooldown_seconds', 300)]:
         value = result.get(name, default)

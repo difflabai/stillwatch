@@ -81,7 +81,8 @@ def snoozes(db):
 def plain(value):
     return html.unescape(re.sub(r'</?(?:b|i|u|a|img|span)(?:\s[^>]*)?/?>', '', str(value)))[:10000]
 
-def record(db, app, title, body, policy=None, *, agent_scope=None, agent_details=None, agent_hook=False):
+def record(db, app, title, body, policy=None, *, agent_scope=None, agent_details=None, agent_hook=False,
+           agent_asked=None):
     app, title, body = plain(app)[:200], plain(title), plain(body)
     received = time.time()
     if (not policy or not (policy.get('enabled') or policy.get('present_attention'))
@@ -89,7 +90,7 @@ def record(db, app, title, body, policy=None, *, agent_scope=None, agent_details
         ident = mesh.keep_local(db, app, title, body, received)
     else:
         ident, created = mesh.capture(db, app, title, body, received=received, agent_scope=agent_scope,
-                                     agent_details=agent_details, agent_hook=agent_hook)
+                                     agent_details=agent_details, agent_hook=agent_hook, agent_asked=agent_asked)
         if created:
             routing.route(db, ident, app, title, body, received, policy, local=True)
     prune(db)

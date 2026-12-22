@@ -31,7 +31,7 @@ class Request:
     options: tuple = ()
     reply: bool = False
     received: int = 0
-    asked: str = ''  # From local_questions, so only on the device where it was asked.
+    asked: str = ''  # From local_questions.
     choices: tuple = ()
 
     @property
