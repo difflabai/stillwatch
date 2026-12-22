@@ -249,6 +249,23 @@ The replica pairing service polls every two seconds over SSH. Notification conte
 
 Once the extension loads after logout/login, matching notifications in GNOME's native history also clear when handled, and explicit native dismissals propagate. Banner expiry and app shutdown do not count as handling. App-owned unread counts are controlled by each app and are separate from notification dismissal. Until the extension loads, shared Stillwatch history and GTK cards work; native-history dismissal integration is pending. Compatibility depends on the desktop shell: GNOME 50 is supported; COSMIC and older GNOME releases are not yet supported.
 
+#### Accounts that only send agent alerts
+
+Agents may run on an account that shouldn't receive your notifications. Set it up as a source instead of pairing it. On that account:
+
+```sh
+./install.sh --agent-source "Build box"
+stillwatch agents install claude
+```
+
+On the desktop that should show the alerts:
+
+```sh
+stillwatch sync source user@build-box  # Your existing SSH access
+```
+
+The desktop collects that account's agent alerts and passes them to its paired devices. The account gets back only dismissals and answers for alerts it sent. It never receives other notifications or history, runs no services, and keeps its desktop settings. The desktop accepts nothing else from it.
+
 ### Android, GrapheneOS and Pixel Watch
 
 The [Android companion](docs/mobile.md) forwards phone notifications to your authoritative server and receives selected alerts from the shared inbox. Phone content stays out of the decision model until you opt individual apps in. The companion itself needs no Google Play services.

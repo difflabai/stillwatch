@@ -159,7 +159,7 @@ def _systemd_quote(text):
 def _desktop_quote(text):
     return '"' + str(text).replace('\\', '\\\\').replace('"', '\\"').replace('$', '\\$').replace('`', '\\`') + '"'
 
-def install(dry_run=False, enable_ai=False):
+def install(dry_run=False, enable_ai=False, agent_source=None):
     if os.getuid() == 0:
         raise RuntimeError('Run Stillwatch as your desktop user, without sudo.')
     session_environment()
@@ -170,10 +170,17 @@ def install(dry_run=False, enable_ai=False):
             print(f'{name}: {path}')
         print('Cloud classification:', 'explicitly requested' if enable_ai else 'off')
         return
-    checks = doctor()
-    if not all(checks[k] for k in ('gi', 'dbus', 'gtk4_adwaita', 'session_bus')):
-        raise RuntimeError('Install the GTK/Python system dependencies and run from your desktop session.')
-    reloadable = _owned('Cards')
+    saved = config()
+    if agent_source is not None:
+        if MANIFEST.exists() and not saved.get('agent_source'):
+            raise RuntimeError('Stillwatch is already installed here with its own inbox.')
+    else:
+        if saved.get('agent_source'):
+            raise RuntimeError('This account only sends agent alerts. Upgrade it with --agent-source LABEL.')
+        checks = doctor()
+        if not all(checks[k] for k in ('gi', 'dbus', 'gtk4_adwaita', 'session_bus')):
+            raise RuntimeError('Install the GTK/Python system dependencies and run from your desktop session.')
+        reloadable = _owned('Cards')
     manifest = json.loads(MANIFEST.read_text()) if MANIFEST.exists() else {'files': {}}
     def write(path, data):
         path = Path(path)
@@ -195,6 +202,16 @@ def install(dry_run=False, enable_ai=False):
     launcher = ('#!/bin/sh\nexport PYTHONSAFEPATH=1\nexport PYTHONPATH=' + shlex.quote(str(paths['application'])) + '\nexec ' + shlex.quote(sys.executable) + ' -m stillwatch "$@"\n')
     write(paths['launcher'], launcher.encode())
     paths['launcher'].chmod(0o755)
+    if agent_source is not None:
+        # Hooks write to a local outbox that another device collects over SSH.
+        # No recorder, services, extension, shortcut or notification settings.
+        from .sync import label
+        label(agent_source)
+        private_write(CONFIG_DIR / 'config.json', json.dumps(
+            {**default_config(), **saved, 'enabled': False, 'server_mode': False,
+             'present_attention': True, 'agent_source': True}, indent=2))
+        print('This account sends agent alerts only. Next: stillwatch agents install claude')
+        return
     service = f'''[Unit]
 Description=Stillwatch notification inbox
 After=graphical-session.target
@@ -406,12 +423,13 @@ def uninstall():
     from .agents import CLIENTS
     from .integrations import manage
     manage('remove', CLIENTS)
-    disable_ai()
-    subprocess.run(['systemctl', '--user', 'disable', '--now', 'stillwatch-sync.service'], check=False)
-    subprocess.run(['systemctl', '--user', 'disable', '--now', 'stillwatch.service'], check=False)
-    subprocess.run(['systemctl', '--user', 'disable', '--now', 'stillwatch-server.service'], check=False)
-    subprocess.run(['systemctl', '--user', 'disable', '--now', 'stillwatch-phone.service'], check=False)
-    Settings().restore('shortcut')
+    source = config().get('agent_source')
+    if not source:
+        disable_ai()
+        for name in ('sync', '', 'server', 'phone'):
+            unit = 'stillwatch' + ('-' + name if name else '') + '.service'
+            subprocess.run(['systemctl', '--user', 'disable', '--now', unit], check=False)
+        Settings().restore('shortcut')
     manifest = json.loads(MANIFEST.read_text())
     for filename, entry in manifest['files'].items():
         path = Path(filename)
@@ -429,5 +447,6 @@ def uninstall():
             path.write_bytes(base64.b64decode(entry['before']))
             path.chmod(entry['mode'])
     MANIFEST.unlink()
-    subprocess.run(['systemctl', '--user', 'daemon-reload'], check=True)
+    if not source:
+        subprocess.run(['systemctl', '--user', 'daemon-reload'], check=True)
     print('Uninstalled Stillwatch. Private history and configuration are retained.')

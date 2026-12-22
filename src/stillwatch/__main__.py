@@ -20,6 +20,7 @@ def main():
     installer = commands.add_parser('install', help='Install for this user; local history by default')
     installer.add_argument('--dry-run', action='store_true')
     installer.add_argument('--enable-ai', action='store_true', help='Opt into sending new notification text to NanoGPT')
+    installer.add_argument('--agent-source', metavar='LABEL', help='Only record agent alerts for another device to collect; no inbox, services or desktop changes')
     for command in ('uninstall', 'doctor', 'enable-ai', 'disable-ai', 'key', 'record', 'attention'):
         commands.add_parser(command)
     commands.add_parser('repair', help='Restore GNOME banner filtering without changing pairing or AI')
@@ -72,6 +73,8 @@ def main():
     pair.add_argument('host', help='An existing, trusted SSH host or alias')
     pair.add_argument('--label', default='Laptop', help='Label for this device')
     pair.add_argument('--authority', action='store_true', help='Explicitly pin this server as the authority, replacing any previous pin')
+    source = sync_commands.add_parser('source', help='Collect agent alerts from an account without sharing other notifications')
+    source.add_argument('host', help='An existing, trusted SSH host or alias')
     satellite = sync_commands.add_parser('satellite')
     satellite.add_argument('--label', default='Workstation')
     authority = sync_commands.add_parser('authority')
@@ -120,6 +123,8 @@ def main():
             from . import sync
             if args.action == 'pair':
                 sync.pair(args.host, args.label, args.authority)
+            elif args.action == 'source':
+                sync.add_source(args.host)
             elif args.action == 'satellite':
                 from .install import satellite
                 satellite(args.label)
@@ -149,7 +154,7 @@ def main():
         else:
             from . import install
             if args.command == 'install':
-                install.install(args.dry_run, args.enable_ai)
+                install.install(args.dry_run, args.enable_ai, args.agent_source)
             elif args.command == 'doctor':
                 return 0 if all(install.doctor(runtime=True).values()) else 1
             elif args.command == 'repair':
