@@ -209,6 +209,8 @@ The inbox displays 50 notifications per page to keep large archives responsive. 
 
 Edit `~/.config/stillwatch/config.json`, then run `systemctl --user restart stillwatch.service` (or `stillwatch-server.service` on the authority). XDG overrides are honored for configuration, application files, and history. Set `attention_rules` to `[]` for model-only triage of desktop notifications. Removing `agent` also stops synthetic agent cards. Apply the same preferences on all paired devices.
 
+Set `"show_cards": false` on a device whose screen you don't watch. It shows no cards, windows or banners there, but still records, classifies and shares, so paired devices and the phone alert as usual. This setting is for that device only. It includes severe alerts, so keep cards on somewhere.
+
 ```json
 {
   "enabled": false,

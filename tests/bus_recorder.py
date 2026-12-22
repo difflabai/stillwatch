@@ -135,8 +135,29 @@ with tempfile.TemporaryDirectory(prefix='stillwatch-bus-') as tmp:
         old_name.__del__(), new_name.__del__()
         wait_for(lambda: len(launches.read_text().splitlines()) > count, 'The window did not take over', limit=10)
         assert recorder.poll() is None
-    finally:
+
+        # A desktop with cards turned off keeps recording, but shows nothing by either route.
         recorder.terminate()
         recorder.wait(5)
+        (Path(tmp) / 'stillwatch/config.json').write_text(json.dumps({**policy, 'show_cards': False}))
+        assert history.active_cards(db)
+        for names in ((), ('Gate', 'Cards')):
+            owned = [dbus.service.BusName(PREFIX + name, bus=bus) for name in names]
+            events.clear()
+            count = len(launches.read_text().splitlines())
+            recorder = subprocess.Popen([sys.executable, '-c', RECORDER, str(launches)])
+            wait_for(lambda: bus.name_has_owner(PREFIX + 'Filtering'), 'The recorder did not start')
+            end = time.monotonic() + 3
+            while time.monotonic() < end:
+                GLib.MainContext.default().iteration(False)
+                time.sleep(0.01)
+            assert recorder.poll() is None and not [name for name, _ in events if name == 'Show']
+            assert len(launches.read_text().splitlines()) == count, 'A window opened with cards turned off'
+            recorder.terminate()
+            recorder.wait(5)
+    finally:
+        if recorder.poll() is None:
+            recorder.terminate()
+            recorder.wait(5)
         db.close()
 print('Recorder routing, card actions, Later and conversation visits passed.')
