@@ -244,7 +244,7 @@ gate._dialog.press('Open example.com');
 assert.deepEqual(launched, ['https://example.com/a']);
 assert.equal(gate._dialog.isOpen, false);
 assert.ok(corner().includes('Turn it on') && corner().includes('Done') && corner().includes('Expand'));
-assert.deepEqual(gate._reminder.position, [944, 16]);
+assert.deepEqual(gate._reminder.position, [944, 56]);
 show(full, {location: 'studio  ·  pane 3.1'});
 assert.equal(gate._dialog.isOpen, false, 'An updated card stays in the corner');
 Main.sessionMode.isLocked = true;
@@ -313,6 +313,26 @@ assert.deepEqual(labels(), ['', 'Open conversation', 'Later', 'Dismiss'], 'Appro
 assert.ok(shown().some(line => line.includes('Closing this doesn’t notify Claude Code.')));
 show(full, {canReply: false, link: '', steps: [], why: '', missing: true});
 assert.ok(shown().includes('Claude Code didn’t include the steps. Open the conversation to see them.'));
+
+// A request that says nothing more than "waiting" never takes the screen.
+send('Withdraw', 20);
+const bare = {...full, id: 22, title: 'Answer a question', agent: {...full.agent, tag: 'Claude Code  ·  Question',
+    why: '', steps: [], link: '', canReply: false, canOpen: false, task: '', kind: 'question', missing: true, bare: true}};
+show(bare);
+assert.equal(gate._dialog.isOpen, false, 'No window, grab or focus');
+for (const line of ['Claude Code  ·  Question', 'Answer a question', 'studio  ·  pane 1.2', 'Dismiss'])
+    assert.ok(corner().includes(line), line);
+assert.ok(!corner().includes('Expand') && !corner().includes('Open conversation'));
+show(bare, {canOpen: true});
+clock += 600_000;
+click('Open conversation');
+assert.deepEqual(last(), {name: 'OpenRequested', payload: 22});
+send('OpenFailed', 22);
+assert.equal(gate._dialog.isOpen, false);
+assert.ok(corner().includes('Couldn’t open the conversation. The alert is still here.'));
+click('Dismiss');
+assert.deepEqual(last(), {name: 'Dismissed', payload: 22});
+send('Withdraw', 22);
 launchFails = true;
 show(full);
 gate._dialog.press('Open example.com');

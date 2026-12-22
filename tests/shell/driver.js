@@ -46,6 +46,8 @@ const full = card(1, 'Turn on the example automation', {
 const options = card(2, 'Which environment should I use?', {tag: 'Codex  ·  Question', who: 'Codex', kind: 'question',
     why: 'Both are ready. The choice changes where the example data goes.', options: ['Staging', 'Production'], canReply: true});
 const sparse = card(3, 'Check the example device', {missing: true, received: now() - 7300});
+const bare = card(5, 'Answer a question', {tag: 'Claude Code  ·  Question', kind: 'question', task: '', canOpen: false,
+    location: 'studio  ·  example-app  ·  tmux %2', missing: true, bare: true});
 const words = (count, seed) => (seed + ' and check that every example value still matches the plan before you continue with the next part of the work ')
     .repeat(3).slice(0, count - 1).trim() + '.';
 const longest = card(4, words(120, 'Review the long example configuration'), {
@@ -253,7 +255,7 @@ export default class CardCheck extends Extension {
         await this.shot('03-reminder');
         const area = Main.layoutManager.getWorkAreaForMonitor(Main.layoutManager.primaryIndex);
         const [x, y] = gate()._reminder.get_transformed_position();
-        check(x + gate()._reminder.width === area.x + area.width - 16 && y === area.y + 16, `Reminder at ${x},${y}`);
+        check(x + gate()._reminder.width === area.x + area.width - 16 && y === area.y + 56, `Reminder at ${x},${y}`);
 
         // Updating a shrunk card must not bring the dialog back.
         this.send('Show', {...full, agent: {...full.agent, location: 'studio  ·  pane 3.1'}});
@@ -285,6 +287,7 @@ export default class CardCheck extends Extension {
         this.free();
         this.send('Opened', 2);
         await until(() => gate()._shrunk.has(2), 'the opened conversation to shrink its card');
+        await wait(300);  // Let the new corner card be laid out first.
         await this.click(this.corner('+1 more'));
         await this.shot('07-two-requests');
         await this.click(this.corner(full.title));
@@ -307,6 +310,12 @@ export default class CardCheck extends Extension {
         await this.expect('Dismissed', 3);
         await this.withdraw(3, 2);
         check(!gate()._reminder.visible, 'The corner is empty');
+
+        this.send('Show', bare);
+        await until(() => gate()._reminder.visible, 'the quiet corner card');
+        check(!gate()._dialog._hasModal && !gate()._shown, 'A bare request never takes the screen');
+        await this.shot('09-bare');
+        await this.withdraw(5);
 
         await this.show(longest);
         this.fits();

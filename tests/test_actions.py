@@ -10,7 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from stillwatch import agent_cards, agents, decision, history, install, integrations, mesh
 
@@ -137,6 +137,25 @@ class Requests(Base):
             self.assertEqual(agent['canReply'], kind not in ('approval', 'test'), kind)
         requests = [item['payload'].get('request') for item in mesh.export(self.origin, 0)[1] if item['kind'] == 'event']
         self.assertEqual(requests.count(None), 2)
+
+    def test_only_a_request_with_nothing_to_act_on_is_bare(self):
+        def read(session, kind='question', **details):
+            ident = self.ident(self.origin, self.ping(kind, session=session, **details))
+            return ident, agent_cards.read(self.origin, ident)
+        quiet, request = read('quiet')
+        self.assertTrue(request.bare)
+        self.assertTrue(request.card()['agent']['bare'])
+        self.assertTrue(read('approval', 'approval')[1].bare)
+        self.assertFalse(read('test', 'test')[1].bare)
+        useful, request = read('useful', action='Pick a size')
+        self.assertFalse(request.bare)
+        for details in (dict(detail='It is blocked.'), dict(steps=['Open it']), dict(link='https://example.com/a'),
+                        dict(options=['Red', 'Blue']), dict(reply=True)):
+            self.assertFalse(read(str(details), **details)[1].bare, details)
+        requests = {ident: agent_cards.read(self.origin, ident) for ident in (quiet, useful)}
+        rows = [(quiet,), (useful,)]
+        self.assertEqual(agent_cards.fallback_rows(rows, requests, True, False), rows[1:])
+        self.assertEqual(agent_cards.fallback_rows(rows, requests, False, False), rows)
 
     def test_bare_ping_has_no_request_object(self):
         self.ping()
@@ -415,7 +434,7 @@ class Later(Base):
 
 class Routing(unittest.TestCase):
     def test_window_rows(self):
-        rows, requests = [(1, 'agent'), (2, 'chat')], {1: object(), 2: None}
+        rows, requests = [(1, 'agent'), (2, 'chat')], {1: Mock(bare=False), 2: None}
         self.assertEqual(agent_cards.fallback_rows(rows, {}, False, False), rows)
         self.assertEqual(agent_cards.fallback_rows(rows, requests, True, False), rows[:1])
         self.assertEqual(agent_cards.fallback_rows(rows, requests, True, True), [])
