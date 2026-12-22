@@ -97,7 +97,7 @@ stillwatch agents remove cursor  # Disconnect one client
 | Client | What opens a card | How Stillwatch listens |
 | --- | --- | --- |
 | Codex | A loaded session waits for approval or input for two seconds | Read-only status events from the existing local app-server socket |
-| Claude Code | Permission prompts, elicitation dialogs, and requests for input | `Notification` hook in `~/.claude/settings.json` |
+| Claude Code | Permission prompts and questions as soon as they appear, elicitation dialogs, and requests for input | `PermissionRequest` and `Notification` hooks in `~/.claude/settings.json` |
 | Grok Build | Permission notifications, including plan review | `Notification` hook in `~/.grok/hooks/stillwatch.json` |
 | Cursor | An explicit request to decide, confirm, or unblock work in the last response line | `afterAgentResponse` hook in `~/.cursor/hooks.json` |
 | OpenCode | `permission.asked` and `question.asked` | Local plugin in `~/.config/opencode/plugins/stillwatch.js` |
@@ -105,6 +105,8 @@ stillwatch agents remove cursor  # Disconnect one client
 A Claude Code card closes on every paired device within a few seconds once you answer the prompt in its terminal or end the session. The recorder checks the status Claude Code keeps in `~/.claude/sessions` for sessions that opened a card. Requests it can’t match to a waiting session stay until you dismiss them.
 
 Codex needs `websockets>=15` in the Python environment running the recorder (the `codex` package extra). Check `codex_status_connected` in `stillwatch doctor`. The listener reconnects automatically and withdraws its own card when the wait ends. A terminal prompt can cover the same wait. Sessions outside the connected daemon still need desktop notifications.
+
+Upgrading from a version without the `PermissionRequest` hook? Run `stillwatch agents install claude` once. Without it, cards wait for Claude Code's own notification, which comes at least six seconds after the prompt.
 
 The other integrations take effect when the client loads its configuration. Start a new session if needed. `agents status` checks the files and policy. It cannot confirm a running client has loaded them. The hooks never approve, reject, or respond to a request.
 

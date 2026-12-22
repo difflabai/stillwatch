@@ -53,6 +53,12 @@ def initialize(db):
                '(event TEXT PRIMARY KEY, record TEXT NOT NULL, since INTEGER NOT NULL)')
 
 
+def announced(db, wait):
+    with db:
+        initialize(db)
+    return db.execute('SELECT 1 FROM claude_waits WHERE record=? AND since=?', wait).fetchone() is not None
+
+
 def remember(db, ident, wait):
     row = db.execute('SELECT event FROM mesh_events WHERE notification=? AND device=?',
                      (ident, mesh.identity(db)[0])).fetchone()

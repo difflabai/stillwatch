@@ -41,6 +41,11 @@ class ClaudeWaits(unittest.TestCase):
                  'session_id': session, 'message': 'Claude needs your permission', 'cwd': '/tmp/fixture'}
         agents.hook('claude', io.BytesIO(json.dumps(event).encode()))
 
+    def dialog(self, tool='Bash'):
+        event = {'hook_event_name': 'PermissionRequest', 'tool_name': tool, 'session_id': 'private-id',
+                 'tool_input': {'command': 'private command'}, 'cwd': '/tmp/fixture'}
+        agents.hook('claude', io.BytesIO(json.dumps(event).encode()))
+
     def cards(self):
         return self.db.execute('SELECT count(*) FROM notifications WHERE attention_dismissed=0').fetchone()[0]
 
@@ -64,6 +69,29 @@ class ClaudeWaits(unittest.TestCase):
         self.assertEqual(self.cards(), 2)
         claude_status.withdraw(self.db)
         self.assertEqual(self.cards(), 1)
+
+    def test_dialog_opens_the_card_and_its_late_notification_adds_nothing(self):
+        for tool, title in (('Bash', 'approval'), ('AskUserQuestion', 'question'), ('ExitPlanMode', 'decision')):
+            with self.subTest(tool=tool):
+                self.session('waiting', 7000 + len(tool))
+                claude_status.withdraw(self.db)
+                self.dialog(tool)
+                self.prompt()
+                self.assertEqual(self.cards(), 1)
+                self.assertEqual(self.db.execute('SELECT title FROM notifications ORDER BY id DESC').fetchone()[0],
+                                 agents.KINDS[title])
+        self.assertNotIn('private command', json.dumps(mesh.export(self.db, 0)[1]))
+
+    def test_dismissed_dialog_is_not_reopened_by_its_late_notification(self):
+        self.dialog()
+        mesh.dismiss(self.db, self.db.execute('SELECT id FROM notifications').fetchone()[0])
+        self.prompt()
+        self.assertEqual(self.cards(), 0)
+
+    def test_request_settled_without_a_dialog_stays_quiet(self):
+        self.session('busy', 8000)
+        self.dialog()
+        self.assertEqual(self.cards(), 0)
 
     def test_closed_session_and_reused_process_end_the_wait(self):
         self.prompt()
