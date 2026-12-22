@@ -37,6 +37,8 @@ NOTIFICATIONS = {
     'permission_prompt': 'approval', 'agent_needs_input': 'question',
     'elicitation_dialog': 'question', 'elicitation_url_dialog': 'question',
 }
+# Tools whose permission dialog asks the user something else.
+DIALOGS = {'AskUserQuestion': 'question', 'ExitPlanMode': 'decision'}
 # Cursor emits afterAgentResponse for routine progress too. Match a request
 # addressed to the user, never a generic question mark or a quoted command.
 CURSOR_REQUEST = re.compile(
@@ -136,6 +138,8 @@ def event_kind(client, data):
     if client in ('claude', 'grok') and event in ('Notification', 'notification'):
         kind = data.get('notification_type') or data.get('notificationType')
         return NOTIFICATIONS.get(kind)
+    if client == 'claude' and event == 'PermissionRequest':
+        return DIALOGS.get(data.get('tool_name'), 'approval')
     if client == 'opencode':
         return {'permission.asked': 'approval', 'question.asked': 'question'}.get(event)
     if client == 'cursor' and event == 'afterAgentResponse':
@@ -402,9 +406,17 @@ def hook(client, stream=None):
                 # Successive prompts can share a message. Keep each wait distinct
                 # so a new one never merges into a card we already withdrew.
                 request += f'\0{wait[1]}'
+            elif data.get('hook_event_name') == 'PermissionRequest':
+                # Something else already answered. If a dialog does stay open,
+                # Claude Code's delayed notification still reports it.
+                return
         policy = config()
         db = connect()
         try:
+            if wait and claude_status.announced(db, wait):
+                # The delayed notification repeats a prompt we already carded,
+                # possibly one the user has dismissed since.
+                return
             # The local scope lets Go Mode find this session. It is not a ping.
             scope = digest('claude', 'hook', session) if client == 'claude' else ''
             ident = record_request(db, policy, client, kind, session, request, cwd,

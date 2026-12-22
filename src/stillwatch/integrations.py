@@ -23,17 +23,25 @@ def destination(client):
     }[client]
 
 
-def hook_entry(client):
+def hook_entries(client):
     # Invoke a fixed executable from outside the agent's project, even when
     # that project happens to contain a Python package named stillwatch.
     launcher = shlex.quote(str(locations()['launcher']))
     command = f'cd "$HOME" && {launcher} agent {client}'
     if client == 'cursor':
-        return 'afterAgentResponse', {'command': command, 'timeout': 5}
-    return 'Notification', {
+        return [('afterAgentResponse', {'command': command, 'timeout': 5})]
+    entries = [('Notification', {
         'matcher': '^(' + '|'.join(NOTIFICATIONS) + ')$',
         'hooks': [{'type': 'command', 'command': command, 'timeout': 5}],
-    }
+    })]
+    if client == 'claude':
+        # Claude Code holds its notification back for six seconds, and longer
+        # while the user types. This event arrives with the dialog. Running it
+        # in the background means it can neither delay nor answer the prompt.
+        entries.append(('PermissionRequest', {
+            'hooks': [{'type': 'command', 'command': command, 'timeout': 5, 'async': True}],
+        }))
+    return entries
 
 
 def write_client_file(path, text):
@@ -205,28 +213,32 @@ def configure(client, action):
     data = json.loads(path.read_text()) if path.exists() else {}
     if not isinstance(data, dict) or not isinstance(data.get('hooks', {}), dict):
         raise ValueError('invalid_hook_config')
-    event, entry = hook_entry(client)
-    hooks = data.setdefault('hooks', {})
-    entries = hooks.setdefault(event, [])
-    if not isinstance(entries, list):
+    wanted = hook_entries(client)
+    hooks = data.get('hooks', {})
+    if any(not isinstance(hooks.get(event, []), list) for event, _ in wanted):
         raise ValueError('invalid_hook_list')
-    if action == 'install' and entry not in entries:
+    present = [entry in hooks.get(event, []) for event, entry in wanted]
+    if action == 'install' and not all(present):
         if client == 'cursor':
             data.setdefault('version', 1)
-        entries.append(entry)
-    elif action == 'remove' and entry in entries:
-        entries.remove(entry)
-        if not entries:
-            del hooks[event]
+        for (event, entry), found in zip(wanted, present):
+            if not found:
+                data.setdefault('hooks', hooks).setdefault(event, []).append(entry)
+    elif action == 'remove' and any(present):
+        for (event, entry), found in zip(wanted, present):
+            if found:
+                hooks[event].remove(entry)
+                if not hooks[event]:
+                    del hooks[event]
         if not hooks:
             del data['hooks']
     else:
-        return entry in entries
+        return all(present)
     if not data or (client == 'cursor' and data == {'version': 1}):
         path.unlink(missing_ok=True)
     else:
         write_client_file(path, json.dumps(data, indent=2, ensure_ascii=False) + '\n')
-    return entry in entries
+    return action == 'install'
 
 
 def manage(action, clients, *, with_guidance=False):

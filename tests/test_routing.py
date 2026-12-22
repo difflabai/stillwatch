@@ -314,6 +314,18 @@ class SetupTests(unittest.TestCase):
                     else:
                         self.assertEqual(json.loads(path.read_text()), original)
 
+    def test_older_claude_setup_gains_the_dialog_hook_once(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(Path, 'home', return_value=Path(directory)):
+            path = integrations.destination('claude')
+            path.parent.mkdir()
+            event, entry = integrations.hook_entries('claude')[0]
+            path.write_text(json.dumps({'hooks': {event: [entry]}}))
+            self.assertFalse(integrations.configure('claude', 'status'))
+            self.assertTrue(integrations.configure('claude', 'install'))
+            hooks = json.loads(path.read_text())['hooks']
+            self.assertEqual(hooks[event], [entry])
+            self.assertTrue(hooks['PermissionRequest'][0]['hooks'][0]['async'])
+
     def test_foreign_opencode_plugin_and_symlinks_are_preserved(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
