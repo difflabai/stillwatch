@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from stillwatch import agents, claude_status, decision, history, mesh
+from stillwatch import agent_cards, agents, claude_status, decision, history, mesh
 
 
 class ClaudeWaits(unittest.TestCase):
@@ -81,6 +81,46 @@ class ClaudeWaits(unittest.TestCase):
                 self.assertEqual(self.db.execute('SELECT title FROM notifications ORDER BY id DESC').fetchone()[0],
                                  agents.KINDS[title])
         self.assertNotIn('private command', json.dumps(mesh.export(self.db, 0)[1]))
+
+    def ask(self, questions):
+        event = {'hook_event_name': 'PermissionRequest', 'tool_name': 'AskUserQuestion', 'session_id': 'private-id',
+                 'tool_input': {'questions': questions}, 'cwd': '/tmp/fixture'}
+        agents.hook('claude', io.BytesIO(json.dumps(event).encode()))
+        return self.db.execute('SELECT max(id) FROM notifications').fetchone()[0]
+
+    def test_question_shows_here_and_is_never_shared(self):
+        ident = self.ask([{'question': 'Which\nfruit?', 'options': [{'label': 'Mango'}, {'label': 'Pear'}]},
+                          {'question': 'Second one?', 'options': []}])
+        card = agent_cards.read(self.db, ident).card()
+        self.assertEqual((card['title'], card['agent']['choices'], card['agent']['bare']),
+                         ('Which fruit? (+1 more)', ['Mango', 'Pear'], True))
+        shared = json.dumps(mesh.export(self.db, 0)[1])
+        self.assertNotIn('fruit', shared)
+        self.assertNotIn('Mango', shared)
+        self.assertNotIn('fruit', str(self.db.execute('SELECT * FROM notifications').fetchall()))
+        self.session('busy', 2000)  # Answered.
+        claude_status.withdraw(self.db)
+        self.assertFalse(self.db.execute('SELECT * FROM local_questions').fetchall())
+        self.assertEqual(agent_cards.read(self.db, ident).asked, '')
+
+    def test_question_goes_with_a_removed_card(self):
+        self.ask([{'question': 'Which fruit?'}])
+        self.assertEqual(self.db.execute('SELECT count(*) FROM local_questions').fetchone()[0], 1)
+        with self.db:
+            self.db.execute('DELETE FROM notifications')
+        self.assertEqual(self.db.execute('SELECT count(*) FROM local_questions').fetchone()[0], 0)
+
+    def test_odd_questions_still_open_a_plain_card(self):
+        for index, questions in enumerate((None, [], ['x'], [{}], [{'question': 7}], [{'question': ' \n'}])):
+            self.session('waiting', 9000 + index)
+            self.assertEqual(agent_cards.read(self.db, self.ask(questions)).asked, '', questions)
+        self.session('waiting', 9900)
+        request = agent_cards.read(self.db, self.ask([{'question': 'a' * 999, 'options': [3, {'label': 'b' * 99}, {}]}]))
+        self.assertEqual((len(request.asked), len(request.choices), len(request.choices[0])), (360, 1, 60))
+
+    def test_only_questions_are_kept(self):
+        self.dialog()
+        self.assertFalse(self.db.execute('SELECT * FROM local_questions').fetchall())
 
     def test_dismissed_dialog_is_not_reopened_by_its_late_notification(self):
         self.dialog()

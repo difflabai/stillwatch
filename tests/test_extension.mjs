@@ -323,6 +323,10 @@ assert.equal(gate._dialog.isOpen, false, 'No window, grab or focus');
 for (const line of ['Claude Code  ·  Question', 'Answer a question', 'studio  ·  pane 1.2', 'Dismiss'])
     assert.ok(corner().includes(line), line);
 assert.ok(!corner().includes('Expand') && !corner().includes('Open conversation'));
+const long = 'Which example? '.repeat(24);
+show({...bare, title: long}, {choices: ['Red', 'Blue']});
+assert.equal(gate._dialog.isOpen, false);
+assert.ok(corner().includes(long) && corner().includes('Choices: Red, Blue'));
 show(bare, {canOpen: true});
 clock += 600_000;
 click('Open conversation');

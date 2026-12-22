@@ -389,7 +389,7 @@ export class Gate {
         const [app, reason = ''] = agent.tag.split('·').map(part => part.trim());
         const canReply = agent.canReply === true && !['approval', 'test'].includes(agent.kind);
         const link = LINK.exec(text(agent.link, 300));
-        const title = item.title.slice(0, 180);
+        const title = item.title.slice(0, agent.bare === true ? 400 : 180);
         const task = text(agent.task, 100);
         const options = texts(agent.options, 4, 60);
         return {
@@ -402,6 +402,7 @@ export class Gate {
             host: link?.[1].toLowerCase() ?? '',
             missing: agent.missing === true,
             bare: agent.bare === true,
+            choices: texts(agent.choices, 4, 60),
             detail: agent.detail.slice(0, 650),
             place: [title.includes(task) ? '' : task, agent.location.slice(0, 220)]
                 .filter(part => part).join('  ·  ').replace(/\s*·\s*/g, '  ·  '),
@@ -772,6 +773,8 @@ export class Gate {
         reminder.add_child(header);
         const body = this._box('attention-gate-content', true);
         body.add_child(this._label(view.title, 'attention-gate-title'));
+        if (view.choices.length)
+            body.add_child(this._label(`Choices: ${view.choices.join(', ')}`, 'attention-gate-body'));
         if (view.bare && view.place)
             body.add_child(this._label(view.place, 'attention-gate-source'));
         if (view.steps.length)

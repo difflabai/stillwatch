@@ -31,6 +31,8 @@ class Request:
     options: tuple = ()
     reply: bool = False
     received: int = 0
+    asked: str = ''  # From local_questions, so only on the device where it was asked.
+    choices: tuple = ()
 
     @property
     def can_reply(self):
@@ -54,7 +56,7 @@ class Request:
             place = [target['destination'], 'pane ' + target['position'], self.project]
             shortcut = f'In Go Mode, press Ctrl+Shift+Space, search for “{task}” and press Enter.'
         location = '  ·  '.join(part for part in place if part)
-        title = self.action or task or HEADINGS[self.kind]
+        title = self.asked or self.action or task or HEADINGS[self.kind]
         if self.action:
             detail = f'Open “{task}” for details.' if task else f'Reply in {self.app} when you’re ready.'
         if not target and self.kind != 'test' and (not self.action or not task):
@@ -76,7 +78,7 @@ class Request:
                                who=self.app, why=self.why, steps=list(self.steps), link=self.link,
                                linkHost=link_host(self.link), options=list(self.options),
                                canReply=self.can_reply, received=self.received, task=task, kind=self.kind,
-                               bare=self.bare,
+                               bare=self.bare, choices=list(self.choices),
                                missing=not (self.steps or self.link or self.options)
                                and self.kind in ('manual', 'sign-in', 'question', 'decision')))
 
@@ -91,7 +93,9 @@ def read_requests(db, ident=None):
     # one notification, so use its first event. Never mix devices.
     where = ' AND n.id=?' if ident is not None else ''
     rows = db.execute(
-        'SELECT n.id,e.event,e.label,n.app,n.title,n.body,r.extra,n.received,min(e.rowid) FROM notifications n '
+        'SELECT n.id,e.event,e.label,n.app,n.title,n.body,r.extra,n.received,'
+        'q.question,q.choices,min(e.rowid) FROM notifications n '
+        'LEFT JOIN local_questions q ON q.notification=n.id '
         'JOIN mesh_events e ON e.notification=n.id JOIN agent_requests r ON r.event=e.event '
         f"WHERE n.category='agent' AND n.severity='attention'{where} "
         'GROUP BY n.id HAVING count(DISTINCT e.device)=1', (ident,) if where else ())
@@ -112,7 +116,7 @@ def fallback_rows(rows, requests, gate, actionable):
     return [row for row in rows if (request := requests.get(row[0])) and not request.bare]
 
 
-def _parse(event, device, app, title, body, extra, received):
+def _parse(event, device, app, title, body, extra, received, asked, choices):
     kind = request_kind(title)
     if app not in SOURCES.values() or not kind:
         return None
@@ -135,7 +139,8 @@ def _parse(event, device, app, title, body, extra, received):
     details = json.loads(extra) if extra else {}
     return Request(ref, app, kind, ' '.join(device.split()), project, pane, task, action,
                    details.get('detail', ''), tuple(details.get('steps', ())), details.get('link', ''),
-                   tuple(details.get('options', ())), details.get('reply', False), int(received))
+                   tuple(details.get('options', ())), details.get('reply', False), int(received),
+                   asked or '', tuple(json.loads(choices or '[]')))
 
 
 def age(received, now):
