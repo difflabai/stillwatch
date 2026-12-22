@@ -127,7 +127,7 @@ The answer buttons need an agent that is waiting for one, so most requests from 
 
 **Enter** presses the highlighted button. On the GNOME card, **Esc** moves the request to a corner reminder, as does opening its page or conversation. It stays there until you answer it, dismiss it, choose **Later**, or the agent withdraws it. In the Stillwatch window, use the buttons. Closing the window brings the request back in 15 minutes. Cards ignore clicks and keys for a moment after they appear or change, so typing in another window can't answer one.
 
-A request with no details, such as the one Claude Code's own prompt sends, never takes the screen or the keyboard. It goes straight to the corner with who is waiting, where, the question and choices if Claude Code asked one on this device, and **Open conversation** when the task is known. While an older copy of the GNOME extension is still loaded, it doesn't open the Stillwatch window either. The request stays in history and still reaches paired devices.
+A request with no details, such as the one Claude Code's own prompt sends, never takes the screen or the keyboard. It goes straight to the corner with who is waiting, where, the question and choices if Claude Code asked one, and **Open conversation** when the task is known. While an older copy of the GNOME extension is still loaded, it doesn't open the Stillwatch window either. The request stays in history and still reaches paired devices.
 
 **Open conversation** needs [Go Mode](https://github.com/255BITS/agent-attention) on the same desktop and works for Codex and Claude Code. It appears when Go Mode can match the request to one reachable session, usually in a tab opened through Go Mode. If a jump fails, the card stays available with directions.
 
@@ -210,6 +210,8 @@ The inbox displays 50 notifications per page to keep large archives responsive. 
 Edit `~/.config/stillwatch/config.json`, then run `systemctl --user restart stillwatch.service` (or `stillwatch-server.service` on the authority). XDG overrides are honored for configuration, application files, and history. Set `attention_rules` to `[]` for model-only triage of desktop notifications. Removing `agent` also stops synthetic agent cards. Apply the same preferences on all paired devices.
 
 Set `"show_cards": false` on a device whose screen you don't watch. It shows no cards, windows or banners there, but still records, classifies and shares, so paired devices and the phone alert as usual. This setting is for that device only. It includes severe alerts, so keep cards on somewhere.
+
+Set `"share_questions": true` on a device to include Claude Code's question and choices with its alerts, so paired devices can show them. It is off by default. Without it, paired devices only see that there is a question. See [privacy](docs/privacy.md).
 
 ```json
 {

@@ -45,15 +45,19 @@ def initialize(db):
                               'resolved': 'INTEGER NOT NULL DEFAULT 0', 'closed': 'REAL'}.items():
         if name not in columns:
             db.execute(f'ALTER TABLE agent_requests ADD COLUMN {name} {declaration}')
-    # What an agent asked, for this device's own card. It never enters an
-    # operation, and goes as soon as the card is closed or removed.
+    db.execute('CREATE TABLE IF NOT EXISTS mesh_operations (seq INTEGER PRIMARY KEY AUTOINCREMENT, operation TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL)')
+    # What an agent asked. It enters an operation only when share_questions is
+    # on, and leaves both places as soon as the card is closed or removed.
     db.execute('CREATE TABLE IF NOT EXISTS local_questions '
                '(notification INTEGER PRIMARY KEY, question TEXT NOT NULL, choices TEXT NOT NULL)')
-    for name, event in (('closed', 'UPDATE OF attention_dismissed ON notifications WHEN NEW.attention_dismissed=1'),
-                        ('removed', 'DELETE ON notifications')):
-        db.execute(f'CREATE TRIGGER IF NOT EXISTS local_question_{name} AFTER {event} '
-                   'BEGIN DELETE FROM local_questions WHERE notification=OLD.id; END')
-    db.execute('CREATE TABLE IF NOT EXISTS mesh_operations (seq INTEGER PRIMARY KEY AUTOINCREMENT, operation TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL)')
+    db.execute('DROP TRIGGER IF EXISTS local_question_closed')  # Without the sync log.
+    db.execute('CREATE TRIGGER IF NOT EXISTS question_closed AFTER UPDATE OF attention_dismissed ON notifications '
+               'WHEN NEW.attention_dismissed=1 AND EXISTS (SELECT 1 FROM local_questions WHERE notification=NEW.id) '
+               "BEGIN UPDATE mesh_operations SET payload=json_remove(payload,'$.asked') WHERE kind='event' "
+               "AND json_extract(payload,'$.event') IN (SELECT event FROM mesh_events WHERE notification=NEW.id); "
+               'DELETE FROM local_questions WHERE notification=NEW.id; END')
+    db.execute('CREATE TRIGGER IF NOT EXISTS local_question_removed AFTER DELETE ON notifications '
+               'BEGIN DELETE FROM local_questions WHERE notification=OLD.id; END')
     db.execute('CREATE TABLE IF NOT EXISTS mesh_tombstones (event TEXT PRIMARY KEY)')
     db.execute('CREATE TABLE IF NOT EXISTS mesh_peers (peer TEXT PRIMARY KEY, sent INTEGER NOT NULL DEFAULT 0, received INTEGER NOT NULL DEFAULT 0)')
     db.execute('CREATE TABLE IF NOT EXISTS mesh_contacts (device TEXT PRIMARY KEY, last_sync REAL NOT NULL)')
@@ -114,6 +118,14 @@ def _request(payload):
         return None
     return clean_request(request_kind(payload['title']), payload.get('request'))
 
+def _asked(payload):
+    """A shared question that fits its card, or None. Like details, it never classifies an event."""
+    from .agents import KINDS as REQUESTS, SOURCES, clean_question
+    if (payload.get('agent_wait') is not True or payload['app'] not in SOURCES.values()
+            or payload['title'] != REQUESTS['question']):
+        return None
+    return clean_question(payload.get('asked'))
+
 def _event(db, payload):
     existing = db.execute('SELECT notification FROM mesh_events WHERE event=?', (payload['event'],)).fetchone()
     if existing:
@@ -132,17 +144,23 @@ def _event(db, payload):
         details = _request(payload)
         db.execute('INSERT INTO agent_requests(event,extra) VALUES (?,?)',
                    (payload['event'], json.dumps(details, separators=(',', ':')) if details else None))
+        if asked := _asked(payload):
+            db.execute('INSERT OR REPLACE INTO local_questions SELECT id,?,? FROM notifications '
+                       'WHERE id=? AND attention_dismissed=0',
+                       (asked['question'], json.dumps(asked['choices']), ident))
     if db.execute('SELECT 1 FROM mesh_tombstones WHERE event=?', (payload['event'],)).fetchone():
         _dismiss(db, [payload['event']])
     return ident, created
 
-def capture(db, app, title, body, received=None, *, agent_scope=None, agent_details=None, agent_hook=False):
+def capture(db, app, title, body, received=None, *, agent_scope=None, agent_details=None, agent_hook=False, agent_asked=None):
     device,label=identity(db)
     payload={'event':str(uuid.uuid4()),'device':device,'label':label,'received':time.time() if received is None else received,'app':app,'title':title,'body':body}
     if agent_scope is not None:
         payload['agent_wait'] = True
         if agent_details:
             payload['request'] = agent_details
+        if agent_asked:
+            payload['asked'] = agent_asked
     ident,created=_event(db,payload)
     if agent_scope:
         db.execute('UPDATE agent_requests SET scope=?,hook=? WHERE event=?', (agent_scope, agent_hook, payload['event']))
@@ -258,10 +276,16 @@ def ingest(db, items):
             if 'request' in payload and not _request(payload):
                 # Bad details never cost the event, nor travel any further.
                 payload = {key: value for key, value in payload.items() if key != 'request'}
-            _event(db,payload)
+            if 'asked' in payload and not _asked(payload):
+                payload = {key: value for key, value in payload.items() if key != 'asked'}
+            ident, _ = _event(db,payload)
             if item.get('agent_handled') and db.execute(
                     'SELECT 1 FROM agent_requests WHERE event=?', (payload['event'],)).fetchone():
                 _dismiss(db, [payload['event']])
+            if 'asked' in payload and not db.execute(
+                    'SELECT 1 FROM local_questions WHERE notification=?', (ident,)).fetchone():
+                # Already handled here, so there is no card left to clear it later.
+                payload = {key: value for key, value in payload.items() if key != 'asked'}
         elif item['kind']=='dismiss':
             if 'response' in payload:
                 from .agents import clean_response

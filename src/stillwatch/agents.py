@@ -1,6 +1,7 @@
 """Passive agent hooks. Never share a prompt, command, response, or credential.
 
-Only a Claude Code question is kept, for this device's own card. See asked().
+Only a Claude Code question is kept, for its card. Paired devices get it only
+with the share_questions setting. See asked().
 """
 import hashlib
 import json
@@ -180,8 +181,19 @@ def asked(client, data):
     return question, [choice for choice in choices if choice]
 
 
+def clean_question(value):
+    """Check the shape of a question from a paired device."""
+    if not isinstance(value, dict):
+        return None
+    question, choices = _line(value.get('question'), QUESTION + 20), value.get('choices')
+    if not question or not isinstance(choices, list) or len(choices) > MAX_OPTIONS:
+        return None
+    choices = [_line(choice, CHOICE) for choice in choices]
+    return dict(question=question, choices=choices) if all(choices) else None
+
+
 def keep_question(db, ident, question):
-    """Store it beside the card, outside everything that paired devices or the model can see."""
+    """Store it beside the card, outside everything the shared log, search or model reads."""
     with db:
         db.execute('INSERT OR REPLACE INTO local_questions SELECT n.id,?,? FROM notifications n '
                    'JOIN mesh_events e ON e.notification=n.id JOIN agent_requests r ON r.event=e.event '
@@ -190,7 +202,7 @@ def keep_question(db, ident, question):
 
 
 def record_request(db, policy, client, kind, session, request, cwd='', pane='', *, scope='',
-                   action='', task='', details=None, hook=False):
+                   action='', task='', details=None, hook=False, question=None):
     """Store only a short locator. Never put the agent's JSON on D-Bus or in argv."""
     from .history import record
     if 'agent' not in policy.get('attention_rules', routing.DEFAULT_RULES):
@@ -211,7 +223,9 @@ def record_request(db, policy, client, kind, session, request, cwd='', pane='', 
     lines = [' · '.join(locator)]
     body = '\n'.join(lines + _labels(kind, action, task))
     return record(db, app, KINDS[kind], body, policy, agent_scope=scope,
-                  agent_details=details, agent_hook=hook)
+                  agent_details=details, agent_hook=hook,
+                  agent_asked=dict(question=question[0], choices=question[1])
+                  if question and policy.get('share_questions') else None)
 
 
 def _labels(kind, action, task):
@@ -457,9 +471,10 @@ def hook(client, stream=None):
                 return
             # The local scope lets Go Mode find this session. It is not a ping.
             scope = digest('claude', 'hook', session) if client == 'claude' else ''
-            ident = record_request(db, policy, client, kind, session, request, cwd,
-                                   os.environ.get('TMUX_PANE', ''), scope=scope, hook=True)
             question = asked(client, data)
+            ident = record_request(db, policy, client, kind, session, request, cwd,
+                                   os.environ.get('TMUX_PANE', ''), scope=scope, hook=True,
+                                   question=question)
             if question and ident is not None:
                 keep_question(db, ident, question)
             if wait and ident is not None:
