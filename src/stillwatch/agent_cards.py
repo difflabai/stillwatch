@@ -36,6 +36,12 @@ class Request:
     def can_reply(self):
         return self.reply and self.kind not in ('approval', 'test')
 
+    @property
+    def bare(self):
+        """The agent only signalled that it waits. Nothing here is worth interrupting for."""
+        return self.kind != 'test' and not (self.action or self.why or self.steps or self.link
+                                            or self.options or self.can_reply)
+
     def card(self, target=None):
         """The normal fields also work in a shell loaded before this update."""
         task = self.task
@@ -70,6 +76,7 @@ class Request:
                                who=self.app, why=self.why, steps=list(self.steps), link=self.link,
                                linkHost=link_host(self.link), options=list(self.options),
                                canReply=self.can_reply, received=self.received, task=task, kind=self.kind,
+                               bare=self.bare,
                                missing=not (self.steps or self.link or self.options)
                                and self.kind in ('manual', 'sign-in', 'question', 'decision')))
 
@@ -96,10 +103,13 @@ def fallback_rows(rows, requests, gate, actionable):
 
     An extension loaded before this update still owns the gate but can only
     dismiss. It keeps ordinary cards; agent cards need the window's actions.
+    A bare request has none, so it never opens a window over the user's work.
     """
     if actionable:
         return []
-    return [row for row in rows if requests.get(row[0])] if gate else list(rows)
+    if not gate:
+        return list(rows)
+    return [row for row in rows if (request := requests.get(row[0])) and not request.bare]
 
 
 def _parse(event, device, app, title, body, extra, received):

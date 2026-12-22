@@ -145,6 +145,8 @@ class AgentCard(Gtk.Box):
             body.append(self._text(agent['why'], 'agent-text'))
         if agent['steps']:
             body.append(self._steps(agent['steps']))
+        elif agent['bare'] and pending:
+            pass  # The heading and the place say all there is.
         elif agent['missing'] and pending:
             body.append(self._text(f'{who} didn’t include the steps. Open the conversation to see them.', 'agent-text'))
             if not (agent['canOpen'] or agent['shortcut']):
@@ -251,6 +253,8 @@ class AgentCard(Gtk.Box):
                 self.buttons[role].add_css_class('flat')
         if quiet.get_first_child():
             self.append(quiet)
+        if agent['bare']:
+            return
         who = agent['who']
         self.append(label(f'{who} gets your answer.' if replies else
                           f'Closing this doesn’t notify {who}. Reply in the conversation.', 'agent-footnote'))

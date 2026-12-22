@@ -240,7 +240,8 @@ class Attention(Adw.Application):
         count = len(rows)
         if not DEMO:
             self.heading.set_subtitle(f'{count} things need your attention' if count > 1 else 'Needs your attention')
-        self.closing.set_visible(not DEMO and any(self.requests.get(ident) for ident in self.current))
+        self.closing.set_visible(not DEMO and any(
+            request and not request.bare for request in map(self.requests.get, self.current)))
         self.window.set_default_widget(self.cards[self.current[0]].primary if self.current else None)
         if focused:
             ident, role = focused

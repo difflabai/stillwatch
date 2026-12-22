@@ -321,7 +321,8 @@ export class Gate {
     }
 
     _isShrunk(item) {
-        return Boolean(item.agent) && this._shrunk.get(item.id) === this._identity(item);
+        // With nothing to read or answer, a request never takes the screen.
+        return Boolean(item.agent) && (item.agent.bare === true || this._shrunk.get(item.id) === this._identity(item));
     }
 
     _shrink(id) {
@@ -400,6 +401,7 @@ export class Gate {
             link: link?.[0] ?? '',
             host: link?.[1].toLowerCase() ?? '',
             missing: agent.missing === true,
+            bare: agent.bare === true,
             detail: agent.detail.slice(0, 650),
             place: [title.includes(task) ? '' : task, agent.location.slice(0, 220)]
                 .filter(part => part).join('  ·  ').replace(/\s*·\s*/g, '  ·  '),
@@ -765,11 +767,13 @@ export class Gate {
             if (GLib.get_monotonic_time() >= this._cornerReady)
                 action();
         };
-        const header = this._header(`${view.who} needs you`);
+        const header = this._header(view.bare && view.reason ? `${view.who}  ·  ${view.reason}` : `${view.who} needs you`);
         header.add_child(this._ageLabel('reminder', view.received));
         reminder.add_child(header);
         const body = this._box('attention-gate-content', true);
         body.add_child(this._label(view.title, 'attention-gate-title'));
+        if (view.bare && view.place)
+            body.add_child(this._label(view.place, 'attention-gate-source'));
         if (view.steps.length)
             body.add_child(this._steps(view.steps));
         reminder.add_child(new St.ScrollView({style_class: 'attention-gate-scroll', child: body, x_expand: true,
@@ -778,11 +782,14 @@ export class Gate {
             reminder.add_child(this._label(PROBLEMS[this._failed.get(view.id)], 'attention-gate-problem'));
         const row = this._box('attention-gate-row');
         row.layout_manager.homogeneous = true;
+        if (view.bare && view.canOpen)
+            add(row, 'Open conversation', 'attention-gate-small attention-gate-strong', settled(() => this._openConversation(view.id)));
         if (view.canReply)
             add(row, 'Done', 'attention-gate-small attention-gate-strong', settled(() => this._emitAction(view.id, 'done')));
         else
             add(row, 'Dismiss', 'attention-gate-small', settled(() => this._dismiss(view.id)));
-        add(row, 'Expand', 'attention-gate-small', () => this._expand(view.id));
+        if (!view.bare)
+            add(row, 'Expand', 'attention-gate-small', () => this._expand(view.id));
         reminder.add_child(row);
         const others = items.filter(other => other !== item);
         if (others.length && !this._listing) {
@@ -804,10 +811,11 @@ export class Gate {
         }
         const area = Main.layoutManager.getWorkAreaForMonitor(Main.layoutManager.primaryIndex);
         const margin = 16 * St.ThemeContext.get_for_stage(global.stage).scale_factor;
-        reminder.style = `max-height: ${Math.min(440, Math.floor(this._workHeight() - 32))}px;`;
+        reminder.style = `max-height: ${Math.min(440, Math.floor(this._workHeight() - 72))}px;`;
         reminder.show();
         const [, width] = reminder.get_preferred_width(-1);
-        reminder.set_position(area.x + area.width - width - margin, area.y + margin);
+        // Below the title or tab bar of a maximized window.
+        reminder.set_position(area.x + area.width - width - margin, area.y + 3.5 * margin);
     }
 
     disable() {
