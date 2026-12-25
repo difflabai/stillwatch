@@ -16,10 +16,10 @@ parser.add_argument('--compiler',help='Optional Eclipse ECJ jar when only a JRE 
 parser.add_argument('--sign',action='store_true',help='Use/create a private release key outside the checkout')
 args=parser.parse_args()
 sdk=Path(args.sdk).expanduser()
-platforms=[p for p in sdk.rglob('android.jar') if p.parent.name=='android-36']
-preferred=sdk/'build-tools/36.0.0/aapt2'
+platforms=[p for p in sdk.rglob('android.jar') if p.parent.name=='android-37.0']
+preferred=sdk/'build-tools/37.0.0/aapt2'
 tools=[preferred] if preferred.exists() else list((sdk/'android-16').glob('aapt2'))
-if not platforms or not tools:raise SystemExit('Install Android SDK platform 36 and build-tools 36 first.')
+if not platforms or not tools:raise SystemExit('Install Android SDK platform 37.0 and build-tools 37.0.0 first.')
 android=platforms[0];tool=tools[0].parent
 build=ROOT/'build/android'
 if build.exists():shutil.rmtree(build)
