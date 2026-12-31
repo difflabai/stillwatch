@@ -81,13 +81,36 @@ def _block(client, text):
     return f'{header}\n{BEGIN}\n{text}{END}\n'
 
 
-def guidance_text(client):
-    return _block(client, f'''## When you need the user to act
-
-Follow existing escalation instructions first. When work needs the user's own
+_CHAT_REQUEST = """Follow existing escalation instructions first. When work needs the user's own
 input, explain the exact request in this conversation. For a blocker described
 only in conversation, run this once in the background, on the machine running
-this session, including over SSH:
+this session, including over SSH:"""
+
+_CODEX_REQUEST = """Follow existing escalation instructions first. Explain what is blocked in chat.
+Ask each question once. For a choice with 2 to 4 public options, use
+Stillwatch with `--wait` and one `--option` per choice. Do not also open
+`request_user_input_async` or another Codex question for the same decision.
+A card click returns to the waiting command and cannot submit a Codex form.
+If a form is already open, or the question needs free text or private details,
+use Codex alone. Keep approvals in the client's own prompt or conversation.
+
+For a choice, keep reading the waiting command until it returns an answer
+or the request closes. On `option: TEXT`, promptly confirm the choice in chat
+and continue within existing permissions. Don't ask for the same choice again.
+If the user answers in chat first, resolve the card.
+
+For a Stillwatch request, run this once in the background on the machine
+running this session, including over SSH."""
+
+
+def guidance_text(client):
+    return _wait_guidance(client, _CODEX_REQUEST if client == 'codex' else _CHAT_REQUEST)
+
+
+def _wait_guidance(client, intro):
+    return _block(client, f'''## When you need the user to act
+
+{intro}
 
 ```sh
 ~/.local/bin/stillwatch ping {client} REASON --wait \\
@@ -129,7 +152,8 @@ still ask in the conversation.
 
 def previous_guidance(client):
     """Every block an earlier release installed, exactly as shipped, newest first."""
-    return [_block(client, f'''## When you need the user to act
+    previous = [_wait_guidance(client, _CHAT_REQUEST)] if client == 'codex' else []
+    return previous + [_block(client, f'''## When you need the user to act
 
 Follow existing escalation instructions first. When work needs the user's own
 input, explain the exact request in this conversation. For a blocker described

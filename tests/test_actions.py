@@ -282,6 +282,36 @@ class Answers(Base):
 
 
 class Commands(Base):
+    def test_codex_choice_survives_a_timeout_and_a_reply_on_a_paired_device(self):
+        with patch.dict(os.environ, CODEX_THREAD_ID='local-thread'):
+            status, out, err = self.cli('ping', 'codex', 'question', '--action', 'Pick a color',
+                                        '--option', 'Green', '--option', 'Gold', '--wait', '--timeout', '0')
+        receipt, result = out.splitlines()
+        self.assertEqual((status, result), (3, 'timeout'))
+        self.assertIn('only question', err)
+        self.assertIn('choice in chat', err)
+        self.assertNotIn('local-thread', out + err)
+        self.transfer(self.origin, self.laptop)
+        ident = self.ident(self.laptop, receipt)
+        self.assertTrue(agents.answer(self.laptop, ident, 'option', 0))
+        self.transfer(self.laptop, self.origin)
+        self.assertEqual(self.cli('wait', receipt, '--timeout', '0'), (0, 'option: Green\n', ''))
+        self.assertFalse(history.active_cards(self.origin))
+        self.assertFalse(history.active_cards(self.laptop))
+
+    def test_codex_choice_tip_only_for_a_waiting_codex_session_with_options(self):
+        options = ('--option', 'Green', '--option', 'Gold')
+        wait = ('--wait', '--timeout', '0')
+        for thread, client, kind, flags in [
+                ('', 'codex', 'question', options + wait),
+                ('thread', 'claude', 'question', options + wait),
+                ('thread', 'codex', 'question', options),
+                ('thread', 'codex', 'question', wait),
+                ('thread', 'codex', 'approval', wait)]:
+            with self.subTest(client=client, kind=kind, flags=flags), patch.dict(os.environ, CODEX_THREAD_ID=thread):
+                status, _, err = self.cli('ping', client, kind, *flags)
+                self.assertEqual((status, err), (3 if '--wait' in flags else 0, ''))
+
     def test_wait_reports_each_result(self):
         for line, act in (('done', lambda i, r: agents.answer(self.origin, i, 'done')),
                           ('cannot', lambda i, r: agents.answer(self.origin, i, 'cannot')),

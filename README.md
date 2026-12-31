@@ -144,6 +144,8 @@ stillwatch agents status
 
 The optional `--guidance` flag adds a marked section to each selected client's user instructions. The instructions ask the agent to explain the request in its own conversation, ping once, and close the ping when the issue is resolved. They skip routine updates and automatic permission dialogs. `stillwatch agents remove CLIENT` removes the integration and its unchanged guidance.
 
+For a choice with two to four public options, the Codex instructions ask the agent to use one Stillwatch card and confirm the choice in chat. A click sends the answer to the waiting command. It cannot fill in a separate Codex question. If a Codex question is already open, or the answer needs free text or private details, the agent should keep it in Codex. To refresh older instructions, run `stillwatch agents install --guidance codex` where Codex runs. Existing sessions may need to reload their instructions.
+
 An agent with shell access can also use these commands directly. Run both on the machine where it is working.
 
 ```sh
