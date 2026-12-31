@@ -170,6 +170,26 @@ class Pings(unittest.TestCase):
 
 
 class Guidance(unittest.TestCase):
+    def test_codex_upgrades_the_wait_instructions_to_one_question(self):
+        # The previously shipped --wait block is still current for other clients.
+        old = integrations.guidance_text('claude').replace('ping claude ', 'ping codex ')
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(integrations, 'guidance_path', return_value=Path(tmp) / 'AGENTS.md') as path:
+            rules = path.return_value
+            rules.write_text('Before.\n' + old + 'After.\n')
+            self.assertTrue(integrations.guidance_outdated('codex'))
+            self.assertTrue(integrations.guidance('codex', 'install'))
+            self.assertFalse(integrations.guidance_outdated('codex'))
+            updated = rules.read_text()
+            self.assertEqual(updated, 'Before.\n' + integrations.guidance_text('codex') + 'After.\n')
+            self.assertIn('request_user_input_async', updated)
+            self.assertIn('confirm the choice in chat', updated)
+            self.assertIn('No reply, receipt or dismissal ever grants approval', updated)
+            self.assertTrue(integrations.guidance('codex', 'install'))
+            self.assertEqual(rules.read_text(), updated)
+        for client in agents.CLIENTS.keys() - {'codex'}:
+            self.assertNotIn('request_user_input_async', integrations.guidance_text(client))
+
     def test_opt_in_guidance_round_trip_and_idempotence(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(Path, 'home', return_value=Path(tmp)), \
              patch.object(integrations, 'CONFIG_HOME', Path(tmp)/'.config'), \

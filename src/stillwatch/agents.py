@@ -410,6 +410,11 @@ def command(args):
                 return 1
             # A receipt proves local capture only. The peer may be offline.
             print(receipt, flush=True)
+            # A running Codex session may still have the old ping instructions.
+            # Keep the receipt and answer on stdout usable by scripts.
+            if args.client == 'codex' and args.wait and args.option and os.environ.get('CODEX_THREAD_ID'):
+                print('Use this card as the only question. Confirm the returned choice in chat. '
+                      'A separate Codex question would stay open.', file=sys.stderr, flush=True)
             if args.reason in ('manual', 'sign-in') and not args.step and not args.link:
                 print('Tip: next time add --step, --link and --wait so the user can act from the card '
                       'and you get the answer.', file=sys.stderr, flush=True)
