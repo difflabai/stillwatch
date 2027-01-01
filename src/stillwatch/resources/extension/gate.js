@@ -48,6 +48,7 @@ export class Gate {
         this._later = null;
         this._shown = null;
         this._corner = null;
+        this._onTop = false;
         this._listing = false;
         this._ages = {};
         this._retry = 0;
@@ -740,12 +741,25 @@ export class Gate {
         return first;
     }
 
+    /** Otherwise a full-screen window that redraws can go straight to the display, over the card. */
+    _keepOnTop(wanted) {
+        if (this._onTop === wanted)
+            return;
+        // GNOME counts these calls, so each one needs its counterpart.
+        this._onTop = wanted;
+        if (wanted)
+            global.compositor.disable_unredirect();
+        else
+            global.compositor.enable_unredirect();
+    }
+
     _renderReminder(items) {
         const reminder = this._reminder;
         delete this._ages.reminder;
         reminder.destroy_all_children();
         if (!items.length || Main.sessionMode.isLocked) {
             reminder.hide();
+            this._keepOnTop(false);
             this._cornerShown = null;
             return;
         }
@@ -815,6 +829,7 @@ export class Gate {
         const area = Main.layoutManager.getWorkAreaForMonitor(Main.layoutManager.primaryIndex);
         const margin = 16 * St.ThemeContext.get_for_stage(global.stage).scale_factor;
         reminder.style = `max-height: ${Math.min(440, Math.floor(this._workHeight() - 72))}px;`;
+        this._keepOnTop(true);
         reminder.show();
         const [, width] = reminder.get_preferred_width(-1);
         // Below the title or tab bar of a maximized window.
@@ -841,6 +856,7 @@ export class Gate {
         this._dialog?.close();
         this._dialog?.destroy();
         this._dialog = null;
+        this._keepOnTop(false);
         this._reminder?.destroy();
         this._reminder = null;
         if (this._signal)
