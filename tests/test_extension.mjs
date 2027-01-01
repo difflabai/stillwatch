@@ -17,6 +17,7 @@ let opens = 0, focuses = 0, banners = 0, clock = 1e9, launchFails = false;
 const timers = new Map();
 const names = [];
 const launched = [];
+let inhibits = 0;
 // Just enough of an actor tree to read a card's text and press its buttons.
 class Actor {
     constructor(params = {}) { this.children = []; this.layout_manager = {}; Object.assign(this, params); if (params.child) this.add_child(params.child); }
@@ -105,7 +106,8 @@ const context = {
     Pango: {WrapMode: {WORD_CHAR: 1}, EllipsizeMode: {NONE: 0}, Alignment: {}},
     Clutter: {Orientation: {}, ActorAlign: {}, RequestMode: {}, KEY_Escape: 'Esc', keysym_to_unicode: key => key.length === 1 ? key.charCodeAt(0) : 0, EventType: {KEY_PRESS: 1, BUTTON_PRESS: 2, TOUCH_BEGIN: 3},
         EVENT_STOP: true, EVENT_PROPAGATE: false},
-    global: {display: {connect: () => 1, disconnect() {}}, create_app_launch_context: () => ({}),
+    global: {compositor: {disable_unredirect() { inhibits++; }, enable_unredirect() { inhibits--; }},
+        display: {connect: () => 1, disconnect() {}}, create_app_launch_context: () => ({}),
         stage: {connect(_signal, painted) { this.painted = painted; return 1; }, disconnect() {}}},
 };
 vm.createContext(context);
@@ -174,7 +176,11 @@ send('Show', JSON.stringify(card));
 const labels = () => gate._dialog.buttons.map(b => b.label);
 const primary = () => gate._dialog.buttons.filter(b => b.default).map(b => b.label);
 const shown = () => words(gate._dialog.contentLayout).concat(words(gate._dialog.buttonLayout));
-const corner = () => gate._reminder.visible ? words(gate._reminder) : [];
+const corner = () => {
+    // Without this, a full-screen window that redraws covers the card.
+    assert.equal(inhibits, gate._reminder.visible ? 1 : 0, 'Unredirection is off exactly while the corner card is up');
+    return gate._reminder.visible ? words(gate._reminder) : [];
+};
 assert.deepEqual(labels(), ['', 'Open conversation', 'Later', 'Dismiss'], 'A card from an older recorder still works');
 assert.deepEqual(primary(), ['Open conversation']);
 assert.ok(shown().includes('Codex needs you  ·  Manual step'));
@@ -405,6 +411,11 @@ show(full);
 assert.equal(next._isShrunk(next._queue.get(20)), true);
 show(full, {received: 5});
 assert.equal(next._isShrunk(next._queue.get(20)), false, 'A new request with the same ID opens');
+assert.equal(inhibits, 0);
+show(full);
+next._shrink(20);
+assert.equal(inhibits, 1);
 next.disable();
+assert.equal(inhibits, 0, 'Turning the extension off gives unredirection back');
 assert.deepEqual(names, [], 'Both bus names are released');
 console.log('Banner filtering, native dismissal, agent cards, answers, reminder and modal recovery checks passed.');
